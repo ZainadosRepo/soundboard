@@ -256,7 +256,7 @@ fn unpack(source: &Path, folder: &Path) -> Result<()> {
     let mut written: u64 = 0;
     for i in 0..archive.len() {
         let mut entry = archive.by_index(i)?;
-        let name = entry.name().to_owned();
+        let name = entry.name()?.into_owned();
         if entry.is_dir() || name == SET_FILE {
             continue;
         }
