@@ -628,7 +628,7 @@ function refreshInspector(panel, tile) {
     const draw = (peaks) => drawWave(canvas, { peaks, tile, view });
     draw(null);
     waveform(tile, false).then(draw, () => {});
-    handleDrags(canvas, tile, view, draw, () => {});
+    handleDrags(canvas, () => tileById(tile.id), view, draw, () => {});
   }
   const del = panel.querySelector("[data-delete]");
   del.replaceChildren();
@@ -712,8 +712,12 @@ function drawWave(canvas, { peaks, tile, view, playhead, handles = true }) {
 
 /// Handles: trim bars (full height) and fade dots (along the top). A drag edits a draft and
 /// commits once on release; elsewhere on the canvas `otherwise` takes the pointer.
-function handleDrags(canvas, tile, view, redraw, commit, otherwise) {
+/// `currentTile` is read at each use: every board update replaces the tile objects, and a tile
+/// captured once would start the next drag from settings already overwritten.
+function handleDrags(canvas, currentTile, view, redraw, commit, otherwise) {
   const handlesAt = () => {
+    const tile = currentTile();
+    if (!tile) return [];
     const p = view.draft ?? tile.player;
     const d = tile.duration;
     return [
@@ -743,7 +747,8 @@ function handleDrags(canvas, tile, view, redraw, commit, otherwise) {
   canvas.addEventListener("pointerdown", (down) => {
     if (down.button !== 0) return;
     const handle = hit(down);
-    if (!handle) {
+    const tile = currentTile();
+    if (!handle || !tile) {
       otherwise?.(down);
       return;
     }
@@ -897,7 +902,7 @@ function buildEditor(root) {
   foot.dataset.foot = "1";
   root.replaceChildren(head, main, overview, foot);
 
-  handleDrags(canvas, t(), editor.view, redrawEditor, (draft, name, previous) => applyEdit(draft, name, previous), (down) => selectOrJump(canvas, down));
+  handleDrags(canvas, t, editor.view, redrawEditor, (draft, name, previous) => applyEdit(draft, name, previous), (down) => selectOrJump(canvas, down));
   canvas.addEventListener("wheel", (e) => {
     e.preventDefault();
     const box = canvas.getBoundingClientRect();
