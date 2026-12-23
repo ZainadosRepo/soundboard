@@ -5,6 +5,7 @@ use crate::smart::SmartRules;
 use crate::{Seconds, Uuid};
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
+use std::path::Path;
 
 /// What happens when a tile finishes playing, in list mode.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -175,6 +176,16 @@ impl Tile {
             player: PlayerSettings::default(),
         }
     }
+
+    /// Extension of the sound's file, empty when it has none. Anything but letters and digits
+    /// is dropped: it names a file on disk and may come from someone else's set.
+    pub fn extension(&self) -> &str {
+        Path::new(&self.original_file_name)
+            .extension()
+            .and_then(|e| e.to_str())
+            .filter(|e| e.bytes().all(|b| b.is_ascii_alphanumeric()))
+            .unwrap_or_default()
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -289,6 +300,20 @@ impl SoundSet {
         copy.id = Uuid::new_v4();
         for tile in &mut copy.tiles {
             tile.id = Uuid::new_v4();
+        }
+        copy
+    }
+
+    /// The set as given to someone else: without when its tiles were played nor the names their
+    /// files had on this machine, of which only the extension matters.
+    pub fn without_private_details(&self) -> SoundSet {
+        let mut copy = self.clone();
+        for tile in &mut copy.tiles {
+            tile.last_played = None;
+            tile.original_file_name = match tile.extension() {
+                "" => "son".into(),
+                extension => format!("son.{extension}"),
+            };
         }
         copy
     }

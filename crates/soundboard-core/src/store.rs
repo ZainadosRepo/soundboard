@@ -5,6 +5,7 @@
 use crate::model::{SoundSet, Tile};
 use crate::waveform::{self, Peak};
 use crate::Uuid;
+use std::collections::HashSet;
 use std::fmt;
 use std::fs;
 use std::io::{self, Read, Write};
@@ -16,6 +17,9 @@ const SET_FILE: &str = "Set.json";
 const FOLDERS: [&str; 2] = ["Sounds", "Waveforms"];
 /// An imported set larger than this once unpacked is refused rather than filling the disk.
 const MAX_IMPORT_BYTES: u64 = 8 * 1024 * 1024 * 1024;
+/// Limits of an imported set's description, far above any real one: thousands of tiles.
+const MAX_SET_BYTES: u64 = 16 * 1024 * 1024;
+const MAX_IMPORT_ENTRIES: usize = 20_000;
 
 #[derive(Debug)]
 pub struct StoreError(pub String);
@@ -105,9 +109,9 @@ impl SetStore {
         Ok(())
     }
 
-    /// Writes the set (its file, sounds and waveforms) as one `.soundset` zip at `destination`.
+    /// Writes the set (its file, sounds and waveforms) as one `.soundset` zip at `destination`,
+    /// with nothing its tiles don't use.
     pub fn export(&self, set: &SoundSet, destination: &Path) -> Result<()> {
-        self.save(set)?;
         let folder = self.package_path(set.id);
         let tmp = destination.with_extension("soundset.tmp");
         let mut zip = zip::ZipWriter::new(fs::File::create(&tmp)?);
@@ -115,14 +119,15 @@ impl SetStore {
         let stored =
             SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored);
         zip.start_file(SET_FILE, SimpleFileOptions::default())?;
-        zip.write_all(&fs::read(folder.join(SET_FILE))?)?;
+        zip.write_all(&serde_json::to_vec_pretty(&set.without_private_details())?)?;
+        let used = file_ids(set);
         for name in FOLDERS {
             let Ok(entries) = fs::read_dir(folder.join(name)) else {
                 continue;
             };
             for entry in entries {
                 let path = entry?.path();
-                if path.is_file() {
+                if path.is_file() && is_used(&file_name(&path), &used) {
                     zip.start_file(format!("{name}/{}", file_name(&path)), stored)?;
                     io::copy(&mut fs::File::open(&path)?, &mut zip)?;
                 }
@@ -140,7 +145,11 @@ impl SetStore {
         archive
             .by_name(SET_FILE)
             .map_err(|_| StoreError(format!("{SET_FILE} manquant")))?
+            .take(MAX_SET_BYTES + 1)
             .read_to_end(&mut data)?;
+        if data.len() as u64 > MAX_SET_BYTES {
+            return Err(StoreError(format!("{SET_FILE} est trop volumineux.")));
+        }
         read_set(&data)
     }
 
@@ -149,7 +158,7 @@ impl SetStore {
     pub fn import_package(&self, source: &Path) -> Result<SoundSet> {
         let set = self.read_package(source)?.with_fresh_identifiers();
         let folder = self.package_path(set.id);
-        let unpacked = unpack(source, &folder);
+        let unpacked = unpack(source, &folder, &file_ids(&set));
         if let Err(e) = unpacked.and_then(|()| self.save(&set)) {
             let _ = fs::remove_dir_all(&folder);
             return Err(e);
@@ -197,7 +206,13 @@ impl SetStore {
     /// Peaks saved for the tile's sound at this resolution: the sound file never changes, so
     /// its id is enough to find them.
     pub fn saved_waveform(&self, tile: &Tile, set_id: Uuid, bins: usize) -> Option<Vec<Peak>> {
-        waveform::file::decode(&fs::read(self.waveform_path(tile, set_id, bins)).ok()?)
+        let path = self.waveform_path(tile, set_id, bins);
+        // An imported set brings its own waveforms: never load more than these bins need.
+        let length = fs::metadata(&path).ok()?.len();
+        if length > waveform::file::encoded_len(bins) {
+            return None;
+        }
+        waveform::file::decode(&fs::read(path).ok()?)
     }
 
     pub fn save_waveform(
@@ -214,14 +229,9 @@ impl SetStore {
     }
 
     pub fn sound_path(&self, tile: &Tile, set_id: Uuid) -> PathBuf {
-        let extension = Path::new(&tile.original_file_name)
-            .extension()
-            .and_then(|e| e.to_str())
-            .unwrap_or_default();
-        let name = if extension.is_empty() {
-            tile.file_id.to_string()
-        } else {
-            format!("{}.{extension}", tile.file_id)
+        let name = match tile.extension() {
+            "" => tile.file_id.to_string(),
+            extension => format!("{}.{extension}", tile.file_id),
         };
         self.package_path(set_id).join("Sounds").join(name)
     }
@@ -248,11 +258,24 @@ fn read_set(data: &[u8]) -> Result<SoundSet> {
     Ok(set)
 }
 
-/// Extracts the sounds and waveforms of an archive. Only `Sounds/<file>` and
+fn file_ids(set: &SoundSet) -> HashSet<String> {
+    set.tiles.iter().map(|t| t.file_id.to_string()).collect()
+}
+
+/// Whether a file of `Sounds` or `Waveforms` belongs to one of these sounds: its name starts
+/// with their id (`<id>.wav`, `<id>-600.peaks`).
+fn is_used(name: &str, file_ids: &HashSet<String>) -> bool {
+    name.get(..36).is_some_and(|id| file_ids.contains(id))
+}
+
+/// Extracts the sounds and waveforms the set uses from an archive. Only `Sounds/<file>` and
 /// `Waveforms/<file>` entries are accepted: a path climbing out of the folder could otherwise
 /// write anywhere on the disk.
-fn unpack(source: &Path, folder: &Path) -> Result<()> {
+fn unpack(source: &Path, folder: &Path, used: &HashSet<String>) -> Result<()> {
     let mut archive = zip::ZipArchive::new(fs::File::open(source)?)?;
+    if archive.len() > MAX_IMPORT_ENTRIES {
+        return Err(StoreError("le set contient trop de fichiers.".into()));
+    }
     let mut written: u64 = 0;
     for i in 0..archive.len() {
         let mut entry = archive.by_index(i)?;
@@ -271,6 +294,9 @@ fn unpack(source: &Path, folder: &Path) -> Result<()> {
             && file != "..";
         if !safe {
             return Err(unexpected(&name));
+        }
+        if !is_used(file, used) {
+            continue;
         }
         let target = folder.join(dir).join(file);
         fs::create_dir_all(target.parent().expect("inside a folder"))?;
@@ -372,6 +398,98 @@ mod tests {
             .saved_waveform(&imported.tiles[0], imported.id, 600)
             .is_some());
         assert_eq!(store.load_all().unwrap().sets.len(), 2);
+    }
+
+    #[test]
+    fn exports_leave_private_details_and_unused_files_behind() {
+        let (dir, store) = store();
+        let mut set = set_with_sound(&store, dir.path());
+        set.tiles[0].original_file_name = "Démo client secret.wav".into();
+        set.tiles[0].last_played = Some(1.0);
+        set.tiles[0].notes = "au signal".into();
+        store.save(&set).unwrap();
+        let sounds = store.package_path(set.id).join("Sounds");
+        fs::write(sounds.join(format!("{}.wav", Uuid::new_v4())), b"left").unwrap();
+        let file = dir.path().join("Effets.soundset");
+        store.export(&set, &file).unwrap();
+
+        let shared = store.read_package(&file).unwrap();
+        assert_eq!(shared.id, set.id, "opening it again shows this set");
+        assert_eq!(shared.tiles[0].last_played, None);
+        assert_eq!(shared.tiles[0].original_file_name, "son.wav");
+        assert_eq!(shared.tiles[0].notes, "au signal");
+        assert_eq!(
+            store.load_all().unwrap().sets,
+            [set],
+            "the library keeps it all"
+        );
+        let mut zip = zip::ZipArchive::new(fs::File::open(&file).unwrap()).unwrap();
+        let names: Vec<String> = (0..zip.len())
+            .map(|i| zip.by_index(i).unwrap().name().unwrap().into_owned())
+            .collect();
+        let sound = format!("Sounds/{}.wav", shared.tiles[0].file_id);
+        assert_eq!(names, [SET_FILE.to_owned(), sound]);
+
+        let imported = store.import_package(&file).unwrap();
+        assert!(store.sound_path(&imported.tiles[0], imported.id).exists());
+    }
+
+    /// A `.soundset` holding `description` as its set file and one entry per name.
+    fn archive(path: &Path, description: &[u8], names: impl IntoIterator<Item = String>) {
+        let mut zip = zip::ZipWriter::new(fs::File::create(path).unwrap());
+        zip.start_file(SET_FILE, SimpleFileOptions::default())
+            .unwrap();
+        zip.write_all(description).unwrap();
+        for name in names {
+            zip.start_file(name, SimpleFileOptions::default()).unwrap();
+        }
+        zip.finish().unwrap();
+    }
+
+    #[test]
+    fn oversized_descriptions_and_archives_are_refused() {
+        let (dir, store) = store();
+        let file = dir.path().join("bomb.soundset");
+        archive(&file, &vec![b' '; MAX_SET_BYTES as usize + 1], []);
+        let error = store.import_package(&file).unwrap_err();
+        assert!(error.0.contains("volumineux"), "{error}");
+
+        let set = serde_json::to_vec(&SoundSet::new("Trop")).unwrap();
+        let names = (0..MAX_IMPORT_ENTRIES).map(|i| format!("Sounds/{i}.wav"));
+        archive(&file, &set, names);
+        let error = store.import_package(&file).unwrap_err();
+        assert!(error.0.contains("trop de fichiers"), "{error}");
+        assert!(store.load_all().unwrap().sets.is_empty());
+    }
+
+    #[test]
+    fn files_no_tile_uses_are_not_unpacked() {
+        let (dir, store) = store();
+        let file = dir.path().join("extra.soundset");
+        let mut set = SoundSet::new("Extra");
+        set.tiles.push(tile("bip"));
+        let used = format!("{}.wav", set.tiles[0].file_id);
+        let names = [format!("Sounds/{used}"), "Sounds/autre.wav".into()];
+        archive(&file, &serde_json::to_vec(&set).unwrap(), names);
+        let imported = store.import_package(&file).unwrap();
+        let sounds = fs::read_dir(store.package_path(imported.id).join("Sounds")).unwrap();
+        let names: Vec<String> = sounds.map(|e| file_name(&e.unwrap().path())).collect();
+        assert_eq!(names, [used]);
+    }
+
+    #[test]
+    fn waveforms_larger_than_their_bins_are_not_loaded() {
+        let (dir, store) = store();
+        let set = set_with_sound(&store, dir.path());
+        let peak = Peak {
+            low: 0.0,
+            high: 1.0,
+        };
+        let tile = &set.tiles[0];
+        store.save_waveform(&[peak; 4], tile, set.id, 4).unwrap();
+        assert!(store.saved_waveform(tile, set.id, 4).is_some());
+        store.save_waveform(&[peak; 5], tile, set.id, 4).unwrap();
+        assert!(store.saved_waveform(tile, set.id, 4).is_none());
     }
 
     #[test]

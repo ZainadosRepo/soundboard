@@ -1208,14 +1208,26 @@ async function openSettings(tab = "general") {
   ]) {
     links.append(el("code", null, link), el("span", null, meaning));
   }
+  const switchRow = (label, on, command) => {
+    const row = el("label", "check");
+    const box = el("input");
+    box.type = "checkbox";
+    box.checked = on;
+    box.addEventListener("change", () => call(command, { enabled: box.checked }));
+    row.append(box, el("span", null, label));
+    return row;
+  };
   g.append(
     el("strong", null, "Raccourci global"),
     shortcutRow,
     problem,
     el("p", "help", "Fonctionne même quand une autre app est au premier plan. Il faut Ctrl, Alt ou la touche Windows/Commande. Pendant l’enregistrement : Échap annule, Retour arrière efface le raccourci."),
     el("strong", null, "Liens soundboard://"),
+    switchRow("Obéir aux liens", settings.links, "set_links"),
     links,
-    el("p", "help", "À lancer depuis un Stream Deck, un script ou un raccourci. Les noms ignorent majuscules et accents. Toutes les adresses OSC marchent aussi comme liens."),
+    el("p", "help", "À lancer depuis un Stream Deck, un script ou un raccourci. Une page web peut aussi en ouvrir un, après confirmation du navigateur. Les noms ignorent majuscules et accents. Toutes les adresses OSC marchent aussi comme liens."),
+    el("strong", null, "Mises à jour"),
+    switchRow("Chercher une nouvelle version au lancement", settings.checkUpdates, "set_check_updates"),
   );
 
   // Audio: live output and pre-listening output.
@@ -1390,9 +1402,10 @@ async function openSettings(tab = "general") {
   o.append(
     el("strong", null, "Réception"),
     toggleRow("Recevoir l’OSC", "inputEnabled"),
+    toggleRow("Cette machine seulement", "inputLocalOnly"),
     inputRow("Port", "inputPort", true),
     statusRow,
-    el("p", "help", "Pilotez l’app depuis un téléphone, une tablette (TouchOSC…) ou un autre logiciel sur le même réseau. Le pare-feu peut demander l’autorisation à l’activation."),
+    el("p", "help", "Pour piloter l’app depuis un téléphone ou une tablette (TouchOSC…), décocher « Cette machine seulement » : tout appareil du même réseau peut alors lancer et arrêter les sons, sans mot de passe. Le pare-feu peut demander l’autorisation."),
     el("strong", null, "Envoi"),
     toggleRow("Envoyer l’état des tuiles", "outputEnabled"),
     inputRow("Adresse", "outputHost", false),

@@ -6,14 +6,14 @@ use soundboard_core::osc::{OscCommand, OscMessage};
 use std::net::{SocketAddr, ToSocketAddrs, UdpSocket};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
-use std::thread;
+use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
 pub type OnCommand = Arc<dyn Fn(OscCommand) + Send + Sync>;
 
 #[derive(Default)]
 pub struct OscService {
-    listening: Mutex<Option<Arc<AtomicBool>>>,
+    listening: Mutex<Option<(Arc<AtomicBool>, JoinHandle<()>)>>,
     output: Mutex<Option<(UdpSocket, SocketAddr)>>,
     status: Arc<Mutex<String>>,
 }
@@ -23,10 +23,15 @@ impl OscService {
         self.status.lock().expect("status").clone()
     }
 
-    /// Restarts reception and output with these settings.
+    /// Restarts reception and output with these settings; waits for the previous reception to
+    /// give its port back.
     pub fn apply(&self, prefs: &OscPrefs, on_command: OnCommand) {
-        if let Some(stop) = self.listening.lock().expect("listening").take() {
+        let mut listening = self.listening.lock().expect("listening");
+        if let Some((stop, thread)) = listening.take() {
             stop.store(true, Ordering::Relaxed);
+            if thread.join().is_err() {
+                eprintln!("OSC reception had crashed");
+            }
         }
         *self.output.lock().expect("output") = None;
         let set_status = |s: String| *self.status.lock().expect("status") = s;
@@ -35,16 +40,22 @@ impl OscService {
         } else if prefs.input_port == 0 {
             set_status("Port invalide".into());
         } else {
-            match UdpSocket::bind(("0.0.0.0", prefs.input_port)) {
+            let (address, reach) = if prefs.input_local_only {
+                ("127.0.0.1", "cette machine seulement")
+            } else {
+                ("0.0.0.0", "tout le réseau")
+            };
+            match UdpSocket::bind((address, prefs.input_port)) {
                 Ok(socket) => {
                     let stop = Arc::new(AtomicBool::new(false));
-                    *self.listening.lock().expect("listening") = Some(stop.clone());
-                    set_status(format!("Écoute sur le port {}", prefs.input_port));
+                    set_status(format!("Écoute sur le port {} ({reach})", prefs.input_port));
                     let status = self.status.clone();
-                    thread::Builder::new()
+                    let stopped = stop.clone();
+                    let thread = thread::Builder::new()
                         .name("osc-input".into())
-                        .spawn(move || listen(socket, stop, on_command, status))
+                        .spawn(move || listen(socket, stopped, on_command, status))
                         .expect("OSC thread starts");
+                    *listening = Some((stop, thread));
                 }
                 Err(e) => set_status(format!("Erreur : {e}")),
             }
@@ -108,6 +119,42 @@ fn listen(
                 *status.lock().expect("status") = format!("Erreur : {e}");
                 return;
             }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::mpsc;
+
+    #[test]
+    fn listens_again_on_the_same_port_when_settings_change() {
+        let sender = UdpSocket::bind(("127.0.0.1", 0)).unwrap();
+        let free = UdpSocket::bind(("127.0.0.1", 0)).unwrap();
+        let port = free.local_addr().unwrap().port();
+        drop(free);
+        let prefs = OscPrefs {
+            input_enabled: true,
+            input_port: port,
+            ..OscPrefs::default()
+        };
+        assert!(prefs.input_local_only);
+        let service = OscService::default();
+        for _ in 0..3 {
+            let (commands, received) = mpsc::channel();
+            service.apply(
+                &prefs,
+                Arc::new(move |command| commands.send(command).unwrap()),
+            );
+            let status = service.status();
+            assert!(status.contains("cette machine seulement"), "{status}");
+            let message = OscMessage::new("/transport/stopAll", vec![]);
+            sender
+                .send_to(&message.encode(), ("127.0.0.1", port))
+                .unwrap();
+            let command = received.recv_timeout(Duration::from_secs(5)).unwrap();
+            assert_eq!(command, OscCommand::StopAll);
         }
     }
 }

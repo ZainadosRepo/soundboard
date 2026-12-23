@@ -3,6 +3,7 @@
 
 use crate::audio::Output;
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 use soundboard_core::gain::MasterVolume;
 use soundboard_core::Uuid;
 use std::fs;
@@ -13,6 +14,8 @@ use std::path::PathBuf;
 pub struct OscPrefs {
     pub input_enabled: bool,
     pub input_port: u16,
+    /// Listens to this machine only; off, anything on the network can play and stop tiles.
+    pub input_local_only: bool,
     pub output_enabled: bool,
     pub output_host: String,
     pub output_port: u16,
@@ -23,6 +26,7 @@ impl Default for OscPrefs {
         OscPrefs {
             input_enabled: false,
             input_port: 8080,
+            input_local_only: true,
             output_enabled: false,
             output_host: "127.0.0.1".into(),
             output_port: 8081,
@@ -76,6 +80,10 @@ pub struct Prefs {
     pub midi_velocity: u8,
     /// Tauri accelerator, e.g. `Ctrl+Alt+S`.
     pub global_shortcut: Option<String>,
+    /// Obeys `soundboard://` links, which any program or web page can open.
+    pub links: bool,
+    /// Asks GitHub for a newer release at launch.
+    pub check_updates: bool,
     #[serde(skip)]
     path: PathBuf,
 }
@@ -91,6 +99,8 @@ impl Default for Prefs {
             midi_output: None,
             midi_velocity: 127,
             global_shortcut: None,
+            links: true,
+            check_updates: true,
             path: PathBuf::new(),
         }
     }
@@ -108,7 +118,7 @@ impl Prefs {
     pub fn load(path: PathBuf) -> (Prefs, Option<String>) {
         let (mut prefs, warning) = match fs::read(&path) {
             Err(_) => (Prefs::default(), None),
-            Ok(data) => match serde_json::from_slice::<Prefs>(&data) {
+            Ok(data) => match parse(&data) {
                 Ok(prefs) => (prefs, None),
                 Err(e) => {
                     let _ = fs::rename(&path, path.with_extension("json.bad"));
@@ -140,9 +150,37 @@ impl Prefs {
     }
 }
 
+fn parse(data: &[u8]) -> serde_json::Result<Prefs> {
+    let mut settings: Value = serde_json::from_slice(data)?;
+    // Versions without this setting listened to the whole network: whoever uses reception keeps
+    // the controllers it works with.
+    if let Some(osc) = settings.get_mut("osc").and_then(Value::as_object_mut) {
+        let in_use = osc.get("inputEnabled") == Some(&Value::Bool(true));
+        osc.entry("inputLocalOnly").or_insert(Value::Bool(!in_use));
+    }
+    serde_json::from_value(settings)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn osc_stays_open_to_the_network_only_where_it_was_in_use() {
+        let local_only = |osc: &str| {
+            let settings = format!(r#"{{"osc": {osc}}}"#);
+            parse(settings.as_bytes()).unwrap().osc.input_local_only
+        };
+        assert!(!local_only(r#"{"inputEnabled": true, "inputPort": 9000}"#));
+        assert!(local_only(r#"{"inputEnabled": false}"#));
+        assert!(!local_only(
+            r#"{"inputEnabled": false, "inputLocalOnly": false}"#
+        ));
+        assert!(local_only(
+            r#"{"inputEnabled": true, "inputLocalOnly": true}"#
+        ));
+        assert!(Prefs::default().osc.input_local_only);
+    }
 
     #[test]
     fn round_trips_and_keeps_damaged_files() {
@@ -186,5 +224,6 @@ mod tests {
         let prefs: Prefs = serde_json::from_str(r#"{"midiVelocity": 64}"#).unwrap();
         assert_eq!(prefs.output(), Output::System);
         assert_eq!(prefs.preview, PreviewPrefs::default());
+        assert!(prefs.links && prefs.check_updates);
     }
 }

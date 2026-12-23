@@ -43,6 +43,11 @@ pub mod file {
     const MAGIC: &[u8; 4] = b"SBWF";
     const VERSION: u32 = 1;
 
+    /// Size in bytes of a file holding this many bins.
+    pub fn encoded_len(bins: usize) -> u64 {
+        12 + bins as u64 * 8
+    }
+
     pub fn encode(peaks: &[Peak]) -> Vec<u8> {
         let mut data = MAGIC.to_vec();
         data.extend(VERSION.to_le_bytes());
@@ -63,7 +68,7 @@ pub mod file {
             return None;
         }
         let count = u32::from_le_bytes(word(8)?) as usize;
-        if data.len() != 12 + count * 8 {
+        if data.len() as u64 != encoded_len(count) {
             return None;
         }
         (0..count)

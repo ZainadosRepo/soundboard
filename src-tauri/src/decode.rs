@@ -70,7 +70,15 @@ pub fn duration(path: &Path) -> Result<f64, String> {
     Ok(decoded.frames() as f64 / f64::from(decoded.rate))
 }
 
+/// Samples decoded at most, all channels together: two hours of 48 kHz stereo, 2.8 GB. A small
+/// file can claim far more and exhaust the memory.
+const MAX_SAMPLES: usize = 2 * 2 * 3600 * 48_000;
+
 pub fn decode(path: &Path) -> Result<Decoded, String> {
+    decode_up_to(path, MAX_SAMPLES)
+}
+
+fn decode_up_to(path: &Path, max_samples: usize) -> Result<Decoded, String> {
     let mut format = open(path)?;
     let track = format
         .tracks()
@@ -105,22 +113,34 @@ pub fn decode(path: &Path) -> Result<Decoded, String> {
         };
         let spec = *buffer.spec();
         let count = spec.channels.count();
+        if count == 0 {
+            continue;
+        }
         if out.channels.is_empty() {
             out.channels = vec![Vec::new(); count];
             out.rate = spec.rate;
         }
         let mut samples = SampleBuffer::<f32>::new(buffer.capacity() as u64, spec);
         samples.copy_interleaved_ref(buffer);
-        for frame in samples.samples().chunks_exact(count) {
-            for (channel, sample) in out.channels.iter_mut().zip(frame) {
-                channel.push(*sample);
-            }
+        append(&mut out.channels, samples.samples(), count);
+        if out.frames() * out.channels.len() > max_samples {
+            return Err("le son est trop long (deux heures au plus)".into());
         }
     }
     if out.channels.is_empty() || out.rate == 0 {
         return Err("le fichier ne contient aucun son".into());
     }
     Ok(out)
+}
+
+/// Appends interleaved `samples` of `count` channels. A file may change its channel count midway:
+/// every channel still gets one sample per frame, the frame's last one when it has too few.
+fn append(channels: &mut [Vec<f32>], samples: &[f32], count: usize) {
+    for frame in samples.chunks_exact(count.max(1)) {
+        for (i, channel) in channels.iter_mut().enumerate() {
+            channel.push(frame[i.min(frame.len() - 1)]);
+        }
+    }
 }
 
 /// The trimmed region of a file as interleaved stereo at `rate`, for the mixer.
@@ -278,6 +298,27 @@ pub(crate) mod tests {
         assert!(empty.contains("vide"), "{empty}");
         let missing = dir.path().join("absent.wav");
         assert!(duration(&missing).is_err());
+    }
+
+    #[test]
+    fn channels_stay_the_same_length_when_their_number_changes() {
+        let mut channels = vec![vec![], vec![]];
+        append(&mut channels, &[0.1, 0.2, 0.3, 0.4], 2);
+        append(&mut channels, &[0.5, 0.6], 1);
+        append(&mut channels, &[0.7, 0.8, 0.9], 3);
+        append(&mut channels, &[], 0);
+        assert_eq!(channels[0], [0.1, 0.3, 0.5, 0.6, 0.7]);
+        assert_eq!(channels[1], [0.2, 0.4, 0.5, 0.6, 0.8]);
+    }
+
+    #[test]
+    fn sounds_too_long_to_hold_are_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("long.wav");
+        write_wav(&path, 1.0, 44_100, 2);
+        assert!(decode_up_to(&path, 88_200).is_ok());
+        let error = decode_up_to(&path, 88_199).err().unwrap();
+        assert!(error.contains("trop long"), "{error}");
     }
 
     #[test]

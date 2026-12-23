@@ -809,11 +809,14 @@ impl Board {
 
     // ---------- links and OSC
 
-    /// `soundboard://` links; other arguments are files to open as sets.
+    /// `soundboard://` links, unless turned off; other arguments are files to open as sets.
     pub fn open(&mut self, arguments: &[String]) {
         let mut files = vec![];
         for argument in arguments {
             if argument.to_ascii_lowercase().starts_with("soundboard:") {
+                if !self.prefs.links {
+                    continue;
+                }
                 match UrlCommand::parse(argument) {
                     Some(command) => self.handle_link(command),
                     None => self.fail(format!("Lien non reconnu : {argument}")),
@@ -1290,6 +1293,20 @@ mod tests {
         let id = board.sound_set().tiles.last().unwrap().id;
         board.edit_tile(id, |t| t.hold_to_play = true);
         id
+    }
+
+    #[test]
+    fn links_do_nothing_once_turned_off() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut board = silent_board(dir.path());
+        let id = add_hold_tile(&mut board, dir.path());
+        let link = ["soundboard://play?title=tenu".to_owned()];
+        board.prefs.links = false;
+        board.open(&link);
+        assert_eq!(board.coordinator.state(id), None);
+        board.prefs.links = true;
+        board.open(&link);
+        assert_eq!(board.coordinator.state(id), Some(VoiceState::Playing));
     }
 
     #[test]

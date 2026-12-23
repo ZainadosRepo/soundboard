@@ -27,7 +27,7 @@ Dernière version : **[Releases › Latest](https://github.com/ZainadosRepo/soun
 
 ### Mettre à jour
 
-Au lancement, l'appli regarde sur GitHub si une version plus récente est publiée et la propose dans un bandeau en bas de la fenêtre, sans bloquer la lecture : **Installer et redémarrer** la télécharge, vérifie sa signature et redémarre l'appli ; **Plus tard** la reproposera au prochain lancement. Hors ligne, rien ne s'affiche. Les sets, les sons et les réglages sont conservés.
+Au lancement, l'appli regarde sur GitHub si une version plus récente est publiée et la propose dans un bandeau en bas de la fenêtre, sans bloquer la lecture : **Installer et redémarrer** la télécharge, vérifie sa signature et redémarre l'appli ; **Plus tard** la reproposera au prochain lancement. Hors ligne, rien ne s'affiche. **Réglages › Général** permet de couper cette vérification. Les sets, les sons et les réglages sont conservés.
 
 Jusqu'à la version 0.2.0 incluse, l'appli ne fait pas cette vérification : télécharger la nouvelle version et l'installer par-dessus l'ancienne.
 
@@ -75,7 +75,7 @@ L'éditeur de forme d'onde (**Ouvrir l'éditeur complet…**) ajoute le zoom (Ct
 
 - **Grille** ou **liste** (boutons ▦ ☰). En liste, **Options** règle ce qui se passe à la fin d'un son : s'arrêter, sélectionner le suivant (Ctrl + Entrée le lance) ou enchaîner sur le suivant avec un fondu enchaîné. Les sons déjà joués sont cochés ; Ctrl + R remet la liste à zéro.
 - **Smart set** : montre les tuiles des autres sets qui suivent des règles (favori, couleur, titre, boucle…).
-- **Exporter / importer** (menu **⋯**) : un set et ses sons tiennent dans un seul fichier `.soundset`, à ouvrir sur un autre ordinateur (double-clic ou glisser sur la fenêtre).
+- **Exporter / importer** (menu **⋯**) : un set et ses sons tiennent dans un seul fichier `.soundset`, à ouvrir sur un autre ordinateur (double-clic ou glisser sur la fenêtre). Le fichier contient les titres, les notes et les réglages des tuiles, et les sons avec leurs métadonnées (artiste, commentaires…) ; il ne contient ni le nom d'origine des fichiers, ni la date de lecture des tuiles.
 
 ### Sorties audio et pré-écoute
 
@@ -87,8 +87,8 @@ L'éditeur de forme d'onde (**Ouvrir l'éditeur complet…**) ajoute le zoom (Ct
 ### MIDI, OSC et liens
 
 - **MIDI** : tous les contrôleurs branchés sont écoutés. Une note lance la tuile qui l'a apprise, la vélocité règle son volume. Dans **Réglages › MIDI**, choisir un appareil pour allumer ses pads pendant que leurs tuiles jouent.
-- **OSC** : **Réglages › OSC** active la réception (port 8080 par défaut) pour piloter l'app depuis TouchOSC, un téléphone ou un autre logiciel, et l'envoi de l'état des tuiles. La liste des adresses est dans les réglages.
-- **Liens `soundboard://`** : `soundboard://play?title=Nom`, `stop`, `fade`, `soundboard://set?title=Nom`, et toutes les adresses OSC (`soundboard://transport/stopAll`, `soundboard://master/volume?value=0.5`). Pratique depuis un Stream Deck ou un script.
+- **OSC** : **Réglages › OSC** active la réception (port 8080 par défaut) pour piloter l'app depuis un autre logiciel, et l'envoi de l'état des tuiles. Pour TouchOSC ou un téléphone, décocher **Cette machine seulement** : tout appareil du réseau peut alors piloter les sons, l'OSC n'a pas de mot de passe. La liste des adresses est dans les réglages.
+- **Liens `soundboard://`** : `soundboard://play?title=Nom`, `stop`, `fade`, `soundboard://set?title=Nom`, et toutes les adresses OSC (`soundboard://transport/stopAll`, `soundboard://master/volume?value=0.5`). Pratique depuis un Stream Deck ou un script. Une page web peut aussi ouvrir un de ces liens, après confirmation du navigateur : **Réglages › Général** permet de les ignorer.
 - **Raccourci global** : **Réglages › Général** enregistre une combinaison (avec Ctrl, Alt ou ⌘) qui ramène la fenêtre au premier plan depuis n'importe quelle app.
 
 ### Où sont les fichiers

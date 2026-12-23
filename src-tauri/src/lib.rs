@@ -398,6 +398,8 @@ struct Settings {
     midi_velocity: u8,
     midi_sources: usize,
     global_shortcut: Option<String>,
+    links: bool,
+    check_updates: bool,
 }
 
 #[tauri::command]
@@ -417,6 +419,8 @@ fn settings(app: Cmd) -> Settings {
         midi_velocity: board.prefs.midi_velocity,
         midi_sources: board.midi_sources,
         global_shortcut: board.prefs.global_shortcut.clone(),
+        links: board.prefs.links,
+        check_updates: board.prefs.check_updates,
     }
 }
 
@@ -435,7 +439,8 @@ fn cue(app: Cmd, id: Uuid) {
     app.with(|b| b.cue(id));
 }
 
-#[tauri::command]
+/// Off the main thread: waits for the previous reception to end.
+#[tauri::command(async)]
 fn set_osc(app: Cmd, osc: OscPrefs) -> String {
     app.with(|b| {
         b.prefs.osc = osc;
@@ -482,6 +487,22 @@ fn set_global_shortcut(
         b.save_prefs();
     });
     Ok(())
+}
+
+#[tauri::command]
+fn set_links(app: Cmd, enabled: bool) {
+    app.with(|b| {
+        b.prefs.links = enabled;
+        b.save_prefs();
+    });
+}
+
+#[tauri::command]
+fn set_check_updates(app: Cmd, enabled: bool) {
+    app.with(|b| {
+        b.prefs.check_updates = enabled;
+        b.save_prefs();
+    });
 }
 
 #[tauri::command]
@@ -684,6 +705,8 @@ pub fn run() {
             set_osc,
             set_midi_output,
             set_global_shortcut,
+            set_links,
+            set_check_updates,
             install_update,
         ])
         .build(tauri::generate_context!())

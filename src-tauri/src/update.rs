@@ -9,8 +9,9 @@ use crate::Shared;
 use tauri_plugin_updater::{Result, UpdaterExt};
 
 pub fn check_in_background(app: Shared) {
+    let wanted = app.board.lock().expect("board").prefs.check_updates;
     // A dev build would offer to replace itself with the installed release.
-    if cfg!(debug_assertions) {
+    if !wanted || cfg!(debug_assertions) {
         return;
     }
     tauri::async_runtime::spawn(async move {
