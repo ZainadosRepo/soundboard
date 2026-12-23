@@ -120,7 +120,7 @@ cargo tauri dev
 | --- | --- |
 | `crates/soundboard-core` | Ce qui se décide sans audio ni interface : sets, règles de lecture, fondus, MIDI, OSC, liens, formes d'onde, stockage |
 | `src-tauri` | L'appli : moteur audio (décodage, mixage, sortie), MIDI, OSC, raccourcis, commandes de l'interface |
-| `ui` | L'interface (HTML, CSS et modules JavaScript, sans étape de build) |
+| `ui` | L'interface : modules JavaScript et Preact (copié dans `ui/vendor`), sans étape de build |
 
 ### Tests
 
