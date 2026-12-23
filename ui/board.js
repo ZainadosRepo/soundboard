@@ -1,29 +1,28 @@
 // The tiles of the shown set, as a grid or a list.
 
 import { html, useState } from "./vendor/preact.js";
+import { leave, moveFocus } from "./arrows.js";
 import { Button } from "./controls.js";
-import { classes, noteName } from "./labels.js";
 import { playLength, triggerModifier } from "./editing.js";
-import { confirmDialog, showMenu } from "./overlays.js";
+import { Icon } from "./icons.js";
+import { classes, noteName } from "./labels.js";
+import { showMenu } from "./overlays.js";
 import { openEditor } from "./editor.js";
 import { editRules } from "./rules.js";
 import { openInspector } from "./actions.js";
-import { MAC, MOD, call, hold, ui, updateTile } from "./store.js";
+import { DELETE, MAC, MOD, call, hold, isDelete, ui, updateTile } from "./store.js";
 
 // Pointer travel, in pixels, that turns a click into a drag.
 const DRAG_THRESHOLD = 5;
 
-export async function deleteTile(tile) {
-  const ok = await confirmDialog(`Supprimer « ${tile.title} » ?`, "La copie de son son dans ce set sera supprimée. Cette action est irréversible.", "Supprimer la tuile");
-  if (ok) call("delete_tile", { id: tile.id });
-}
+export const deleteTile = (id) => call("delete_tile", { id });
 
 function tileMenu(tile, x, y) {
   const { board } = ui;
   const toggle = (label, read, write) => ({ label, checked: read(tile), action: () => updateTile(tile.id, (t) => write(t, !read(t))) });
   showMenu(x, y, [
-    { label: "Modifier…", action: openInspector },
-    { label: "Ouvrir l’éditeur de forme d’onde", shortcut: `${MOD} + Maj + E`, action: () => openEditor(tile.id) },
+    { label: "Modifier", shortcut: `${MOD} + I`, action: openInspector },
+    { label: "Découper et fondre", shortcut: `${MOD} + Maj + E`, action: () => openEditor(tile.id) },
     ...(board.preListening ? [{ label: board.previewing ? "Arrêter la pré-écoute" : "Pré-écouter", action: () => call("cue", { id: tile.id }) }] : []),
     "sep",
     toggle("Boucle", (t) => t.player.loops, (t, v) => (t.player.loops = v)),
@@ -32,7 +31,7 @@ function tileMenu(tile, x, y) {
     toggle("Maintenir pour jouer", (t) => t.holdToPlay, (t, v) => (t.holdToPlay = v)),
     toggle("Activée", (t) => t.isEnabled, (t, v) => (t.isEnabled = v)),
     { colors: tile.color, pick: (color) => updateTile(tile.id, (t) => (t.color = color)) },
-    ...(board.set.smartRules ? [] : ["sep", { label: "Supprimer…", danger: true, action: () => deleteTile(tile) }]),
+    ...(board.set.smartRules ? [] : ["sep", { label: "Supprimer", shortcut: DELETE, danger: true, action: () => deleteTile(tile.id) }]),
   ]);
 }
 
@@ -90,11 +89,32 @@ function usePress(tile) {
     node.addEventListener("pointerup", end);
     node.addEventListener("pointercancel", end);
   };
+  // Enter plays; Space stays Pause All everywhere.
+  const onKeyDown = (e) => {
+    if (e.target !== e.currentTarget || e.key !== "Enter" || e.ctrlKey || e.metaKey) return;
+    e.preventDefault();
+    if (e.repeat) return;
+    call("press", { id: tile.id, modifier: triggerModifier(e, MAC) });
+    if (!tile.isEnabled || !tile.holdToPlay || ui.board.set.displayMode === "list") return;
+    // On the window, as the tile may be gone by the time the key is released.
+    const end = (up) => {
+      if (up.type === "keyup" && up.key !== "Enter") return;
+      window.removeEventListener("keyup", end);
+      window.removeEventListener("blur", end);
+      call("release", { id: tile.id });
+    };
+    window.addEventListener("keyup", end);
+    window.addEventListener("blur", end);
+  };
   return {
     pressed: classes(press && "pressed", press?.transform && "dragging"),
     handlers: {
+      role: "option",
+      "data-id": tile.id,
+      "aria-label": classes(tile.title, STATES[tile.state]?.label, !tile.isEnabled && "désactivée"),
       style: { transform: press?.transform ?? "" },
       onPointerDown,
+      onKeyDown,
       onDblClick: openInspector,
       onContextMenu: (e) => {
         e.preventDefault();
@@ -105,43 +125,59 @@ function usePress(tile) {
   };
 }
 
-const tileState = (tile, selected) => classes(!tile.isEnabled && "disabled", tile.state === "playing" && "playing", selected && "selected");
+const STATES = {
+  playing: { icon: "volume", label: "(en lecture)" },
+  paused: { icon: "pause", label: "(en pause)" },
+};
 
-const STATE_SYMBOLS = { playing: "🔊", paused: "⏸" };
+const State = ({ tile }) => html`<span class="state">${STATES[tile.state] && html`<${Icon} name=${STATES[tile.state].icon} />`}</span>`;
 
-function Keys({ tile }) {
-  return html`
-    ${tile.hotkey && html`<span class="key">${tile.hotkey.toUpperCase()}</span>`}
-    ${tile.midiTrigger && html`<span class="key">♪ ${noteName(tile.midiTrigger.note)}</span>`}
-  `;
-}
+const tileClasses = (tile, selected) => classes(!tile.isEnabled && "disabled", tile.state, selected && "selected");
 
-function GridTile({ tile, selected }) {
+const Keys = ({ tile }) => html`
+  ${tile.hotkey && html`<kbd>${tile.hotkey.toUpperCase()}</kbd>`}
+  ${tile.midiTrigger && html`<kbd><${Icon} name="midi" size="12" />${noteName(tile.midiTrigger.note)}</kbd>`}
+`;
+
+const Marks = ({ tile }) => html`
+  <span class="marks">
+    ${tile.player.loops && html`<span title="Boucle"><${Icon} name="loop" size="14" /></span>`}
+    ${tile.holdToPlay && html`<span title="Maintenir pour jouer"><${Icon} name="hold" size="14" /></span>`}
+    ${tile.solo && html`<span title="Arrête les autres sons">Solo</span>`}
+  </span>`;
+
+function GridTile({ tile, selected, focusable }) {
   const { pressed, handlers } = usePress(tile);
   return html`
-    <div class=${classes(`tile color-${tile.color}`, tileState(tile, selected), pressed)} data-id=${tile.id} title="Clic : lancer/arrêter · Maj-clic : pause · ${MOD}-clic : fondu de sortie" ...${handlers}>
-      <div class="keys"><${Keys} tile=${tile} /></div>
-      <div class="state">${STATE_SYMBOLS[tile.state]}</div>
-      ${tile.icon && html`<div class="icon">${tile.icon}</div>`}
-      <div class="title">${tile.title}</div>
-      <div class="badges">${tile.player.loops && html`<span>🔁</span>`}${tile.solo && html`<span>Ⓢ</span>`}${tile.holdToPlay && html`<span>✋</span>`}</div>
+    <div class=${classes(`tile color-${tile.color}`, tileClasses(tile, selected), pressed)} title="Clic : lancer ou arrêter. Maj-clic : pause. ${MOD}-clic : fondu de sortie." tabindex=${focusable ? 0 : -1} aria-selected=${selected} ...${handlers}>
+      <span class="keys"><${Keys} tile=${tile} /></span>
+      <${State} tile=${tile} />
+      ${tile.icon && html`<span class="emoji">${tile.icon}</span>`}
+      <span class="title">${tile.title}</span>
+      <${Marks} tile=${tile} />
     </div>`;
 }
 
-function ListRow({ tile, number, selected }) {
+function ListRow({ tile, number, selected, focusable }) {
   const { pressed, handlers } = usePress(tile);
   const played = tile.lastPlayed != null;
+  const onMore = (e) => {
+    const box = e.currentTarget.getBoundingClientRect();
+    call("select_tile", { id: tile.id });
+    tileMenu(tile, box.left, box.bottom + 4);
+  };
   return html`
-    <div class=${classes("row", tileState(tile, selected), played && "played", pressed)} data-id=${tile.id} ...${handlers}>
+    <div class=${classes("row", tileClasses(tile, selected), pressed)} tabindex=${focusable ? 0 : -1} aria-selected=${selected} ...${handlers}>
       <span class="number">${number}</span>
       <span class="swatch color-${tile.color}"></span>
-      <span class="icon">${tile.icon || " "}</span>
+      <span class="emoji">${tile.icon}</span>
       <span class="title">${tile.title}</span>
-      ${tile.player.loops && html`<span>🔁</span>`}
+      <${Marks} tile=${tile} />
       <${Keys} tile=${tile} />
-      <span class="state">${STATE_SYMBOLS[tile.state]}</span>
+      <${State} tile=${tile} />
       <span class="length">${playLength(tile.duration, tile.player)}</span>
-      <span class=${classes("mark", played && "done")} title=${played ? "Déjà joué" : "Pas encore joué"}>${played ? "●" : "○"}</span>
+      <span class=${classes("played", played && "done")} title=${played ? "Déjà joué" : "Pas encore joué"}><${Icon} name=${played ? "played" : "unplayed"} /></span>
+      <${Button} icon="more" kind="more" title="Modifier, supprimer…" tabindex="-1" aria-hidden="true" onPointerDown=${(e) => e.stopPropagation()} onDblClick=${(e) => e.stopPropagation()} onClick=${onMore} />
     </div>`;
 }
 
@@ -157,22 +193,36 @@ function Empty({ set }) {
   return html`
     <div class="empty">
       <strong>Déposez des fichiers audio ici</strong>
-      <span>Chaque fichier devient une tuile : cliquez dessus pour la lancer ou l’arrêter. Déposez un set pour l’ouvrir.</span>
+      <span>Chaque fichier devient une tuile. Un set exporté s’ouvre de la même façon.</span>
       <${Button} label="Ajouter des sons…" onClick=${() => call("choose_sounds")} />
     </div>`;
 }
 
 export function Board({ board }) {
-  const { set } = board;
+  const { set, selected } = board;
   const list = set.displayMode === "list";
-  const isSelected = (tile) => board.selected?.id === tile.id;
+  const Item = list ? ListRow : GridTile;
+  // One tile is reached with Tab, the others from it with the arrows.
+  const focusable = set.tiles.some((t) => t.id === selected?.id) ? selected.id : set.tiles[0]?.id;
   const unselect = (e) => {
-    if (e.target === e.currentTarget) call("select_tile", { id: null });
+    if (e.target === e.currentTarget || e.target.matches(".grid, .list")) call("select_tile", { id: null });
+  };
+  const onKeyDown = (e) => {
+    const { id } = e.target.dataset;
+    if (!id) return;
+    // Tiles of a smart set belong to other sets: they are deleted there.
+    const deleting = isDelete(e) && !set.smartRules;
+    const reached = deleting ? leave(e.target) : moveFocus(e, [...e.currentTarget.children]);
+    if (deleting) deleteTile(id);
+    if (reached && reached !== e.target) call("select_tile", { id: reached.dataset.id });
   };
   return html`
-    <section id="board" class="board" aria-live="polite" onClick=${unselect}>
-      ${!set.tiles.length && html`<${Empty} set=${set} />`}
-      ${set.tiles.length > 0 && !list && html`<div class="grid" key="grid">${set.tiles.map((tile) => html`<${GridTile} key=${tile.id} tile=${tile} selected=${isSelected(tile)} />`)}</div>`}
-      ${set.tiles.length > 0 && list && html`<div class="list" key="list">${set.tiles.map((tile, i) => html`<${ListRow} key=${tile.id} number=${i + 1} tile=${tile} selected=${isSelected(tile)} />`)}</div>`}
+    <section id="board" class="board" onClick=${unselect}>
+      ${set.tiles.length > 0
+        ? html`
+            <div class=${list ? "list" : "grid"} key=${set.displayMode} role="listbox" aria-label="Tuiles de ${set.title}" onKeyDown=${onKeyDown}>
+              ${set.tiles.map((tile, i) => html`<${Item} key=${tile.id} number=${i + 1} tile=${tile} selected=${selected?.id === tile.id} focusable=${tile.id === focusable} />`)}
+            </div>`
+        : html`<${Empty} set=${set} />`}
     </section>`;
 }

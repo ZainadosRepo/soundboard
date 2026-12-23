@@ -1,6 +1,7 @@
-// Form rows shared by the inspector, the settings and the set options.
+// Form rows and buttons shared by the parts of the window.
 
 import { html, useLayoutEffect, useRef } from "./vendor/preact.js";
+import { Icon } from "./icons.js";
 
 // Follows `value`, except while the field has the focus: an update sent before the last
 // keystroke would put the old text back.
@@ -13,16 +14,13 @@ export function useLiveValue(value) {
   return ref;
 }
 
-export function Button({ label, kind = "btn", onClick, title, disabled }) {
-  return html`<button type="button" class=${kind} title=${title} disabled=${disabled} onClick=${onClick}>${label}</button>`;
+export function Button({ label, icon, kind = "btn", ...rest }) {
+  return html`<button type="button" class=${kind} ...${rest}>${icon && html`<${Icon} name=${icon} />`}${label && html`<span class="label">${label}</span>`}</button>`;
 }
 
-export function Check({ label, checked, onChange }) {
-  return html`
-    <label class="check">
-      <input type="checkbox" checked=${checked} onChange=${(e) => onChange(e.currentTarget.checked)} />
-      <span>${label}</span>
-    </label>`;
+export function Check({ label, ...input }) {
+  const onChange = (e) => input.onChange(e.currentTarget.checked);
+  return html`<label class="check"><input type="checkbox" ...${input} onChange=${onChange} /><span>${label}</span></label>`;
 }
 
 export function Select({ options, value, onChange, disabled }) {
@@ -33,10 +31,20 @@ export function Select({ options, value, onChange, disabled }) {
     </select>`;
 }
 
-export function Slider({ value, min, max, step, disabled, onInput, onChange, ...rest }) {
-  const ref = useLiveValue(value);
+// Follows `value` too, except while it is being moved. The focus doesn't tell: it stays after
+// the move, and macOS never gives it to a slider.
+export function Slider({ value, onInput, onChange, ...rest }) {
+  const ref = useRef(null);
+  const moving = useRef(false);
+  useLayoutEffect(() => {
+    if (!moving.current) ref.current.value = value;
+  });
+  const move = () => (moving.current = true);
+  const stop = () => (moving.current = false);
   const listen = (listener) => listener && ((e) => listener(Number(e.currentTarget.value)));
-  return html`<input ref=${ref} type="range" min=${min} max=${max} step=${step} disabled=${disabled} onInput=${listen(onInput)} onChange=${listen(onChange)} ...${rest} />`;
+  return html`
+    <input ref=${ref} type="range" ...${rest} onInput=${listen(onInput)} onChange=${listen(onChange)}
+      onPointerDown=${move} onPointerUp=${stop} onPointerCancel=${stop} onKeyDown=${move} onKeyUp=${stop} onBlur=${stop} />`;
 }
 
 // Keys typed in a field are not shortcuts.

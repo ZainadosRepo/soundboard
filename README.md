@@ -3,93 +3,88 @@
 [![Release](https://img.shields.io/github/v/release/ZainadosRepo/soundboard)](https://github.com/ZainadosRepo/soundboard/releases/latest)
 [![CI](https://github.com/ZainadosRepo/soundboard/actions/workflows/ci.yml/badge.svg)](https://github.com/ZainadosRepo/soundboard/actions/workflows/ci.yml)
 
-Une soundboard pour le direct (théâtre, radio, stream, soirée) : chaque son est une tuile, rangée dans des sets affichés en grille ou en liste. Un clic lance ou arrête un son ; fondus, découpe, boucle, solo, volumes A/B, raccourcis clavier, contrôleurs MIDI et pilotage OSC sont réglables par tuile. Windows et macOS.
+Une soundboard pour le direct (théâtre, radio, stream, soirée). Chaque son est une tuile, rangée dans un set, en grille ou en liste. Clavier, contrôleur MIDI, OSC ou Stream Deck : tout peut lancer une tuile. Windows et macOS.
 
-## Télécharger
+![Un set de théâtre en grille : deux tuiles jouent, une est en pause](docs/soundboard.png)
 
-Dernière version : **[Releases › Latest](https://github.com/ZainadosRepo/soundboard/releases/latest)**
+## Installer
 
-| Système | Fichier |
+Télécharger la [dernière version](https://github.com/ZainadosRepo/soundboard/releases/latest). L'appli n'est pas signée : le système demande une confirmation au premier lancement.
+
+| Système | Fichier | Premier lancement |
+| --- | --- | --- |
+| Windows 10 / 11 (64 bits) | `Soundboard_<version>_x64-setup.exe` | SmartScreen : **Informations complémentaires**, puis **Exécuter quand même** |
+| macOS (Intel et Apple Silicon) | `Soundboard_<version>_universal.dmg` | Glisser l'appli dans **Applications**, l'ouvrir, puis **Réglages Système › Confidentialité et sécurité › Ouvrir quand même** |
+
+Quand une nouvelle version sort, un bandeau la propose au lancement, sans gêner la lecture. **Installer et redémarrer** la télécharge et vérifie sa signature ; les sets et les réglages sont gardés. **Réglages › Général** coupe cette vérification. Les versions 0.2.0 et antérieures ne l'ont pas : installer la nouvelle par-dessus.
+
+## Utiliser
+
+1. Déposer des fichiers audio (wav, aiff, mp3, m4a, flac, ogg) sur la fenêtre. Chacun devient une tuile, et son fichier est copié dans le set.
+2. Cliquer sur une tuile la lance, cliquer encore l'arrête.
+3. **Modifier** (ou un double-clic) ouvre ses réglages.
+
+| Tuiles | |
 | --- | --- |
-| Windows 10 / 11 (64 bits) | `Soundboard_<version>_x64-setup.exe` |
-| macOS (Intel et Apple Silicon) | `Soundboard_<version>_universal.dmg` |
+| Lancer / arrêter | Clic, sa touche, ou Entrée |
+| Mettre en pause | Avec Maj en plus |
+| Arrêter en fondu | Ctrl + clic |
+| Déplacer | Glisser sur une autre tuile |
+| Passer de l'une à l'autre | Flèches, Début, Fin |
+| Options | Clic droit |
+| Supprimer | Suppr |
+| Rétablir la dernière suppression | Ctrl + Z |
 
-### Windows
-
-1. Lancer `Soundboard_<version>_x64-setup.exe`.
-2. L'installeur n'est pas signé : si Windows SmartScreen s'affiche, cliquer sur **Informations complémentaires**, puis **Exécuter quand même**.
-3. Suivre l'installeur ; Soundboard apparaît dans le menu Démarrer.
-
-### macOS
-
-1. Ouvrir le `.dmg` et glisser **Soundboard** dans **Applications**.
-2. L'appli n'est pas signée : au premier lancement, macOS la bloque. Ouvrir **Réglages Système › Confidentialité et sécurité**, puis cliquer sur **Ouvrir quand même** en bas de la page.
-
-### Mettre à jour
-
-Au lancement, l'appli regarde sur GitHub si une version plus récente est publiée et la propose dans un bandeau en bas de la fenêtre, sans bloquer la lecture : **Installer et redémarrer** la télécharge, vérifie sa signature et redémarre l'appli ; **Plus tard** la reproposera au prochain lancement. Hors ligne, rien ne s'affiche. **Réglages › Général** permet de couper cette vérification. Les sets, les sons et les réglages sont conservés.
-
-Jusqu'à la version 0.2.0 incluse, l'appli ne fait pas cette vérification : télécharger la nouvelle version et l'installer par-dessus l'ancienne.
-
-## Utilisation
-
-1. Déposer des fichiers audio (wav, aiff, mp3, m4a, flac, ogg) sur la fenêtre, ou cliquer sur **+ Sons** : chaque fichier devient une tuile. Le son est copié dans le set, qui ne dépend plus du fichier d'origine.
-2. Cliquer sur une tuile pour la lancer, cliquer à nouveau pour l'arrêter.
-3. Double-cliquer sur une tuile (ou **ⓘ**) pour ouvrir l'inspecteur et la régler.
-
-| Action | Comment |
+| Tous les sons | |
 | --- | --- |
-| Lancer / arrêter une tuile | Clic, ou sa touche |
-| Mettre en pause une tuile | Maj + clic, ou Maj + sa touche |
-| Arrêter une tuile en fondu | Ctrl + clic (⌘ + clic sur Mac) |
-| Tout mettre en pause / reprendre | Espace |
-| Fondu de sortie général | - |
 | Tout arrêter | Échap |
-| Jouer la tuile sélectionnée | Ctrl + Entrée |
-| Volume général : basculer A/B, monter, baisser | Ctrl + Maj + D, Ctrl + ↑, Ctrl + ↓ |
+| Pause / reprise | Espace |
+| Fondu de sortie | - |
+| Volume général : plus, moins, basculer A/B | Ctrl + ↑, Ctrl + ↓, Ctrl + Maj + D |
+
+| Fenêtre | |
+| --- | --- |
+| Réglages de la tuile / éditeur de forme d'onde | Ctrl + I / Ctrl + Maj + E |
+| Apprendre une note MIDI | Ctrl + L |
+| Jouer la sélection / remettre la liste à zéro | Ctrl + Entrée / Ctrl + R |
 | Nouveau set / nouveau smart set | Ctrl + Maj + N / Ctrl + Alt + N |
 | Set précédent / suivant | Ctrl + Maj + [ / ] |
-| Inspecteur | Ctrl + I |
-| Éditeur de forme d'onde de la tuile sélectionnée | Ctrl + Maj + E |
-| Apprendre la note MIDI de la tuile sélectionnée | Ctrl + L |
-| Réinitialiser la liste | Ctrl + R |
+| Renommer un set | F2, ou double-clic |
 | Réglages | Ctrl + , |
-| Réordonner les tuiles | Glisser une tuile sur une autre |
-| Options d'une tuile (boucle, solo, couleur, pré-écoute…) | Clic droit sur la tuile |
 
-Sur Mac, Ctrl est remplacé par ⌘.
+Sur Mac, ⌘ remplace Ctrl et ⌫ remplace Suppr. Tab passe de la liste des sets aux tuiles et aux boutons ; dans les réglages d'une tuile, Entrée coche une case, car Espace met toujours en pause.
 
-### Tuiles
+Une suppression se rétablit jusqu'à la suivante, ou jusqu'à la fermeture de l'appli : les sons sont alors effacés du disque.
 
-Dans l'inspecteur : titre, emoji, couleur, notes, touche du clavier (une lettre ou un chiffre), note MIDI, et :
+### Réglages d'une tuile
 
-- **Boucle** : le son repart au début ; son fondu d'entrée ne joue qu'au premier passage.
-- **Solo** : lancer la tuile arrête tout ce qui joue (en fondu avec Ctrl + clic).
-- **Maintenir pour jouer** : le son joue tant que la tuile, la touche ou le pad est enfoncé. Il s'arrête aussi si la fenêtre perd le focus pendant l'appui sur la touche.
-- **Volumes A et B** : deux niveaux par tuile ; on bascule de l'un à l'autre en douceur.
-- **Découpe et fondus** : glisser les barres pour découper, les points jaunes pour les fondus. Le fichier son n'est jamais modifié.
+- **Boucle** : le fondu d'entrée ne joue qu'au premier passage.
+- **Solo** : lancer la tuile arrête les autres.
+- **Maintenir pour jouer** : le son dure le temps de l'appui, à la souris, au clavier ou sur un pad.
+- **Volumes A et B** : deux niveaux, avec un passage en douceur de l'un à l'autre.
+- **Découpe et fondus** : glisser les barres pour découper, les points pour les fondus. Le fichier son n'est jamais modifié.
 
-L'éditeur de forme d'onde (**Ouvrir l'éditeur complet…**) ajoute le zoom (Ctrl + molette), la sélection à la souris, l'écoute de la sélection (Ctrl + Entrée), l'avance et le recul de 5 s (← →, Maj pour 1 s), Recadrer, Fondu d'entrée et de sortie sur la sélection, Revenir à l'original, et l'annulation (Ctrl + Z, Ctrl + Maj + Z). Espace et - y agissent toujours sur toutes les tuiles ; Échap arrête tout ce qui joue, et ferme l'éditeur quand plus rien ne joue.
+L'éditeur de forme d'onde sert à être précis : zoom (Ctrl + molette), sélection à la souris, écoute (Ctrl + Entrée), déplacement de 5 s (← →, ou 1 s avec Maj), annulation (Ctrl + Z, Ctrl + Maj + Z). Échap arrête le son, puis ferme l'éditeur.
 
 ### Sets
 
-- **Grille** ou **liste** (boutons ▦ ☰). En liste, **Options** règle ce qui se passe à la fin d'un son : s'arrêter, sélectionner le suivant (Ctrl + Entrée le lance) ou enchaîner sur le suivant avec un fondu enchaîné. Les sons déjà joués sont cochés ; Ctrl + R remet la liste à zéro.
+- **Liste** : pour suivre une conduite. **À la fin d'un son**, s'arrêter, sélectionner le suivant ou le lancer, avec un fondu enchaîné. Les sons joués sont cochés.
 - **Smart set** : montre les tuiles des autres sets qui suivent des règles (favori, couleur, titre, boucle…).
-- **Exporter / importer** (menu **⋯**) : un set et ses sons tiennent dans un seul fichier `.soundset`, à ouvrir sur un autre ordinateur (double-clic ou glisser sur la fenêtre). Le fichier contient les titres, les notes et les réglages des tuiles, et les sons avec leurs métadonnées (artiste, commentaires…) ; il ne contient ni le nom d'origine des fichiers, ni la date de lecture des tuiles. Une tuile jamais renommée a pour titre le nom de son fichier : la renommer avant d'exporter si ce nom doit rester privé.
+- **Exporter / importer** (menu **⋯**) : un set et ses sons dans un seul fichier `.soundset`, qui s'ouvre d'un double-clic sur un autre ordinateur. Il contient les titres, les notes, les réglages, et les sons avec leurs métadonnées (artiste, commentaires…). Une tuile jamais renommée porte le nom de son fichier : la renommer avant d'exporter si ce nom doit rester privé.
 
-### Sorties audio et pré-écoute
+### Sorties audio
 
-**Réglages › Audio** :
+Dans **Réglages › Audio** :
 
-- **Sortie** : où jouent les tuiles. Par défaut la sortie du système ; choisir un câble audio virtuel (VB-Cable, Voicemeeter, BlackHole) envoie les sons dans OBS ou Discord sans changer la sortie de tout l'ordinateur. Changer de sortie arrête les sons en cours. Si la sortie choisie est débranchée, les sons passent par la sortie du système.
-- **Pré-écoute** : une deuxième sortie, le casque par exemple, avec son propre volume, pour écouter un son sans qu'il parte en direct. Une fois activée, **clic droit › Pré-écouter** sur une tuile joue son son découpé (clic droit › Arrêter la pré-écoute pour couper), et **▶ Écouter** de l'éditeur passe aussi par elle. Si cette sortie est débranchée, la pré-écoute se tait au lieu de passer ailleurs.
+- **Lecture des tuiles** : un câble virtuel (VB-Cable, Voicemeeter, BlackHole) envoie les sons dans OBS ou Discord. Si la sortie choisie est débranchée, les sons passent par celle du système.
+- **Pré-écoute** : une deuxième sortie, un casque par exemple, pour écouter une tuile (clic droit › **Pré-écouter**) ou l'éditeur sans que le public entende. Débranchée, elle se tait.
 
-### MIDI, OSC et liens
+### Pilotage
 
-- **MIDI** : tous les contrôleurs branchés sont écoutés. Une note lance la tuile qui l'a apprise, la vélocité règle son volume. Dans **Réglages › MIDI**, choisir un appareil pour allumer ses pads pendant que leurs tuiles jouent.
-- **OSC** : **Réglages › OSC** active la réception (port 8080 par défaut) pour piloter l'app depuis un autre logiciel, et l'envoi de l'état des tuiles. Pour TouchOSC ou un téléphone, décocher **Cette machine seulement** : tout appareil du réseau peut alors piloter les sons, l'OSC n'a pas de mot de passe. La liste des adresses est dans les réglages.
-- **Liens `soundboard://`** : `soundboard://play?title=Nom`, `stop`, `fade`, `soundboard://set?title=Nom`, et toutes les adresses OSC (`soundboard://transport/stopAll`, `soundboard://master/volume?value=0.5`). Pratique depuis un Stream Deck ou un script. Une page web peut aussi ouvrir un de ces liens, après confirmation du navigateur : **Réglages › Général** permet de les ignorer.
-- **Raccourci global** : **Réglages › Général** enregistre une combinaison (avec Ctrl, Alt ou ⌘) qui ramène la fenêtre au premier plan depuis n'importe quelle app.
+- **MIDI** : tous les contrôleurs branchés sont écoutés, et la vélocité règle le volume. **Réglages › MIDI** allume les pads des tuiles qui jouent.
+- **OSC** : à activer dans **Réglages › OSC**, qui liste les adresses. Pour un autre appareil (TouchOSC, téléphone), décocher **Cette machine seulement** : tout le réseau peut alors piloter les sons, l'OSC n'a pas de mot de passe.
+- **Liens** : `soundboard://play?title=Nom`, `stop`, `fade`, `soundboard://set?title=Nom`, et toutes les adresses OSC, depuis un Stream Deck ou un script. Une page web peut aussi en ouvrir un, après confirmation du navigateur ; **Réglages › Général** permet de les ignorer.
+- **Raccourci global** (**Réglages › Général**) : ramène la fenêtre au premier plan depuis n'importe quelle appli.
 
 ### Où sont les fichiers
 
@@ -98,19 +93,14 @@ L'éditeur de forme d'onde (**Ouvrir l'éditeur complet…**) ajoute le zoom (Ct
 | Sets et sons | `%APPDATA%\io.github.zainadosrepo.soundboard\Sets\` | `~/Library/Application Support/io.github.zainadosrepo.soundboard/Sets/` |
 | Réglages | `%APPDATA%\io.github.zainadosrepo.soundboard\settings.json` | `~/Library/Application Support/io.github.zainadosrepo.soundboard/settings.json` |
 
-Un fichier de réglages illisible est mis de côté en `settings.json.bad` au lieu d'être écrasé ; un set illisible est signalé et ignoré sans masquer les autres.
+Un fichier de réglages illisible est gardé sous le nom `settings.json.bad` ; un set illisible est signalé, sans masquer les autres.
 
 ## Développement
 
-Prérequis : Rust stable, Node (tests de l'interface) et la CLI Tauri 2 :
+Il faut Rust stable, Node pour les tests de l'interface, et la CLI Tauri 2 :
 
 ```bash
 cargo install tauri-cli --version "^2" --locked
-```
-
-Lancer l'appli :
-
-```bash
 cargo tauri dev
 ```
 

@@ -74,9 +74,10 @@ function ShortcutRecorder({ initial }) {
   return html`
     <div class="field">
       <span>Ramener au premier plan</span>
-      <${Button} label=${recording ? "Tapez le raccourci…" : (shortcut ?? "Aucun — cliquer pour enregistrer")} onClick=${() => setRecording(true)} />
+      <${Button} label=${recording ? "Tapez le raccourci…" : (shortcut ?? "Enregistrer un raccourci…")} onClick=${() => setRecording(true)} />
     </div>
-    <p class="help error-text">${problem}</p>`;
+    ${recording && html`<p class="help">Avec Ctrl, Alt ou la touche Windows/Commande. Échap annule, Retour arrière efface.</p>`}
+    ${problem && html`<p class="help error-text">${problem}</p>`}`;
 }
 
 function General({ settings }) {
@@ -87,14 +88,13 @@ function General({ settings }) {
     call(command, { enabled });
   };
   return html`
-    <strong>Raccourci global</strong>
+    <h3>Raccourci global</h3>
     <${ShortcutRecorder} initial=${settings.globalShortcut} />
-    <p class="help">Fonctionne même quand une autre app est au premier plan. Il faut Ctrl, Alt ou la touche Windows/Commande. Pendant l’enregistrement : Échap annule, Retour arrière efface le raccourci.</p>
-    <strong>Liens soundboard://</strong>
+    <h3>Liens soundboard://</h3>
     <${Check} label="Obéir aux liens" checked=${links} onChange=${change("set_links", setLinks)} />
+    <p class="help">Depuis un Stream Deck, un script, ou une page web après confirmation du navigateur.</p>
     <${Reference} items=${LINKS} />
-    <p class="help">À lancer depuis un Stream Deck, un script ou un raccourci. Une page web peut aussi en ouvrir un, après confirmation du navigateur. Les noms ignorent majuscules et accents. Toutes les adresses OSC marchent aussi comme liens.</p>
-    <strong>Mises à jour</strong>
+    <h3>Mises à jour</h3>
     <${Check} label="Chercher une nouvelle version au lancement" checked=${checkUpdates} onChange=${change("set_check_updates", setCheckUpdates)} />`;
 }
 
@@ -122,15 +122,15 @@ function Audio({ settings }) {
   };
   const devices = (saved) => deviceOptions("Sortie du système", settings.outputs, saved, "débranchée");
   return html`
-    <strong>Lecture des tuiles</strong>
+    <h3>Lecture des tuiles</h3>
     <label class="field">
       <span>Sortie</span>
       <${Select} options=${devices(settings.outputDevice)} value=${output} onChange=${changeOutput} />
     </label>
     <p class="help">${status.outputStatus}</p>
-    <p class="help">Pour envoyer les sons dans OBS ou Discord sans changer la sortie de tout l’ordinateur, choisir un câble audio virtuel (VB-Cable, Voicemeeter, BlackHole). Changer de sortie arrête les sons en cours. Si la sortie choisie est débranchée, les sons passent par la sortie du système.</p>
-    <strong>Pré-écoute</strong>
-    <${Check} label="Activer la pré-écoute" checked=${preview.enabled} onChange=${(enabled) => changePreview({ enabled })} />
+    <p class="help">Changer de sortie arrête les sons en cours.</p>
+    <h3>Pré-écoute</h3>
+    <${Check} label="Écouter les sons au casque avant de les lancer" checked=${preview.enabled} onChange=${(enabled) => changePreview({ enabled })} />
     <label class="field">
       <span>Sortie</span>
       <${Select} options=${devices(settings.preview.device)} value=${preview.device ?? ""} disabled=${!preview.enabled} onChange=${(device) => changePreview({ device: device || null })} />
@@ -140,8 +140,7 @@ function Audio({ settings }) {
       <${Slider} value=${volume} min="0" max="100" disabled=${!preview.enabled} onInput=${setVolume} onChange=${(value) => changePreview({ volume: value / 100 })} />
       <output>${volume} %</output>
     </label>
-    <p class="help">${status.previewStatus}</p>
-    <p class="help">Écouter un son sur une autre sortie, le casque par exemple, sans qu’il parte en direct : clic droit sur une tuile › Pré-écouter, ou ▶ Écouter dans l’éditeur. Si cette sortie est débranchée, la pré-écoute se tait au lieu de passer ailleurs.</p>`;
+    <p class="help">${status.previewStatus}</p>`;
 }
 
 function Midi({ settings }) {
@@ -160,21 +159,20 @@ function Midi({ settings }) {
     setDevice(name);
     change(name, velocity);
   };
-  const several = settings.midiSources > 1 ? "s" : "";
+  const sources = settings.midiSources === 0 ? "Aucun contrôleur" : `${settings.midiSources} contrôleur${settings.midiSources > 1 ? "s" : ""}`;
   return html`
-    <strong>Allumer les pads du contrôleur</strong>
+    <h3>Pads du contrôleur</h3>
     <label class="field">
       <span>Appareil</span>
       <${Select} options=${deviceOptions("Aucun", settings.midiOutputs, settings.midiOutput, "débranché")} value=${device} onChange=${changeDevice} />
     </label>
-    <label class="field">
-      <span>Vélocité « allumé »</span>
+    <label class="field" title="Sur beaucoup de contrôleurs, elle choisit la couleur du pad">
+      <span>Vélocité</span>
       <${Slider} value=${velocity} min="1" max="127" disabled=${!device} onInput=${setVelocity} onChange=${(level) => change(device, level)} />
       <output>${velocity}</output>
     </label>
-    <p class="help error-text">${problem}</p>
-    <p class="help">Quand une tuile associée à une note joue, l’app envoie cette note au contrôleur pour allumer le pad, et l’éteint à l’arrêt. Sur beaucoup de contrôleurs à pads, la vélocité choisit la couleur.</p>
-    <p class="help">Entrées : ${settings.midiSources} source${several} MIDI écoutée${several}. Les contrôleurs branchés en cours de route sont pris en compte après quelques secondes.</p>`;
+    ${problem && html`<p class="help error-text">${problem}</p>`}
+    <p class="help">Un pad s’allume tant que sa tuile joue. ${sources} en entrée.</p>`;
 }
 
 const port = (text) => Math.max(0, Math.min(65535, Number.parseInt(text, 10) || 0));
@@ -195,18 +193,17 @@ function Osc({ settings }) {
       <input value=${osc[key]} inputMode=${numeric ? "numeric" : undefined} onKeyDown=${keepKeys} onChange=${(e) => change({ [key]: read(e.currentTarget.value) })} />
     </label>`;
   return html`
-    <strong>Réception</strong>
+    <h3>Réception</h3>
     ${toggle("Recevoir l’OSC", "inputEnabled")}
     ${toggle("Cette machine seulement", "inputLocalOnly")}
+    ${!osc.inputLocalOnly && html`<p class="help warning">Tout appareil du réseau peut lancer et arrêter les sons, sans mot de passe.</p>`}
     ${field("Port", "inputPort", port, true)}
     <div class="field"><span>État</span><span>${status}</span></div>
-    <p class="help">Pour piloter l’app depuis un téléphone ou une tablette (TouchOSC…), décocher « Cette machine seulement » : tout appareil du même réseau peut alors lancer et arrêter les sons, sans mot de passe. Le pare-feu peut demander l’autorisation.</p>
-    <strong>Envoi</strong>
-    ${toggle("Envoyer l’état des tuiles", "outputEnabled")}
+    <h3>Envoi</h3>
+    ${toggle("Envoyer l’état des tuiles (…/play 1 ou 0)", "outputEnabled")}
     ${field("Adresse", "outputHost", (text) => text.trim())}
     ${field("Port", "outputPort", port, true)}
-    <p class="help">Envoie …/play 1 quand une tuile démarre et 0 quand elle s’arrête.</p>
-    <strong>Adresses</strong>
+    <h3>Adresses</h3>
     <${Reference} items=${ADDRESSES} />`;
 }
 
@@ -221,8 +218,10 @@ function Settings({ settings }) {
   const [shown, show] = useState("general");
   return html`
     <h2>Réglages</h2>
-    <div class="tabs">${TABS.map(([id, label]) => html`<${Button} key=${id} label=${label} kind=${classes("btn", id === shown && "on")} onClick=${() => show(id)} />`)}</div>
-    ${TABS.map(([id, , Pane]) => html`<div key=${id} hidden=${id !== shown}><${Pane} settings=${settings} /></div>`)}`;
+    <div class="tabs" role="tablist">
+      ${TABS.map(([id, label]) => html`<${Button} key=${id} label=${label} kind=${classes("tab", id === shown && "on")} role="tab" aria-selected=${id === shown} onClick=${() => show(id)} />`)}
+    </div>
+    ${TABS.map(([id, , Pane]) => html`<div key=${id} role="tabpanel" hidden=${id !== shown}><${Pane} settings=${settings} /></div>`)}`;
 }
 
 export async function openSettings() {

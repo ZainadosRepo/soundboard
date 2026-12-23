@@ -5,6 +5,10 @@ const { invoke } = window.__TAURI__.core;
 export const MAC = navigator.userAgent.includes("Mac");
 export const MOD = MAC ? "⌘" : "Ctrl";
 
+// Mac laptops have no Delete key.
+export const DELETE = MAC ? "⌫" : "Suppr";
+export const isDelete = (e) => e.key === "Delete" || (MAC && e.key === "Backspace");
+
 export const ui = {
   // The last board sent by the app; null until it answers.
   board: null,

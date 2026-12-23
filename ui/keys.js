@@ -1,12 +1,12 @@
 // Keys that play tiles. Pure: no DOM, tested with node --test.
 
-/// The top-row digits by position, so they work on layouts where they need Shift (AZERTY).
+// The top-row digits by position, so they work on layouts where they need Shift (AZERTY).
 export function tileKey(e) {
   return /^Digit\d$/.test(e.code) ? e.code.slice(5) : e.key;
 }
 
-/// Tile keys that are down, matched by physical key: Shift changes `key` between press and
-/// release, and a release must count even with Ctrl held or a dialog open by then.
+// Tile keys that are down, matched by physical key: Shift changes `key` between press and
+// release, and a release must count even with Ctrl held or a dialog open by then.
 export class HeldKeys {
   #down = new Map();
 
@@ -16,7 +16,7 @@ export class HeldKeys {
     return key;
   }
 
-  /// The tile key this release ends, or undefined.
+  // The tile key this release ends, or undefined.
   release(e) {
     const code = e.code || e.key;
     const key = this.#down.get(code);
@@ -24,7 +24,7 @@ export class HeldKeys {
     return key;
   }
 
-  /// Ends every press, for when releases can no longer be seen.
+  // Ends every press, for when releases can no longer be seen.
   releaseAll() {
     const keys = [...this.#down.values()];
     this.#down.clear();

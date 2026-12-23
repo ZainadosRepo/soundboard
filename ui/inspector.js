@@ -32,6 +32,7 @@ function Volume({ tile, label, field }) {
 function Hotkey({ tile }) {
   const assign = (key) => call("set_hotkey", { id: tile.id, key });
   const onKeyDown = (e) => {
+    if (e.key === "Tab") return;
     e.preventDefault();
     e.stopPropagation();
     if (e.key === "Backspace" || e.key === "Delete") assign(null);
@@ -39,29 +40,36 @@ function Hotkey({ tile }) {
   };
   return html`
     <div class="field">
-      <span>Touche</span>
-      <input class="hotkey-input" placeholder="Aucune" value=${tile.hotkey?.toUpperCase() ?? ""} onKeyDown=${onKeyDown} />
-      <${Button} label="Effacer" onClick=${() => assign(null)} />
-    </div>
-    <p class="help">Une lettre ou un chiffre lance cette tuile quand son set est affiché ; Maj la met en pause. Donner la touche à une autre tuile du set la retire à celle-ci.</p>`;
+      <label for="hotkey">Touche</label>
+      <input id="hotkey" class="hotkey" placeholder="Aucune" title="Tapez une lettre ou un chiffre. La même touche avec Maj met en pause." value=${tile.hotkey?.toUpperCase() ?? ""} onKeyDown=${onKeyDown} />
+      ${tile.hotkey && html`<${Button} label="Effacer" onClick=${() => assign(null)} />`}
+    </div>`;
 }
 
 function Midi({ tile, board }) {
   const learn = (id) => () => call("midi_learn", { id });
-  const { midiSources: sources } = board;
-  const connected = sources === 0 ? "Aucune source MIDI connectée." : sources === 1 ? "1 source MIDI connectée." : `${sources} sources MIDI connectées.`;
+  const { midiTrigger: trigger } = tile;
+  if (board.midiLearning === tile.id) {
+    return html`<div class="field"><span>Note MIDI</span><span class="learning">Jouez une note…</span><${Button} label="Annuler" onClick=${learn(null)} /></div>`;
+  }
   return html`
     <div class="field">
-      <span>Note</span>
-      ${board.midiLearning === tile.id
-        ? html`<span class="learning">Jouez une note…</span><${Button} label="Annuler" onClick=${learn(null)} />`
-        : html`
-            <span>${tile.midiTrigger ? `${noteName(tile.midiTrigger.note)} · canal ${tile.midiTrigger.channel}` : "Aucune"}</span>
-            <${Button} label="Apprendre" title="Apprendre (${MOD} + L)" onClick=${learn(tile.id)} />
-            ${tile.midiTrigger && html`<${Button} label="Effacer" onClick=${() => call("clear_midi", { id: tile.id })} />`}
-          `}
+      <span>Note MIDI</span>
+      ${trigger && html`<span>${noteName(trigger.note)}, canal ${trigger.channel}</span>`}
+      <${Button} label=${trigger ? "Changer" : "Apprendre"} title="Attend une note du contrôleur (${MOD} + L)" onClick=${learn(tile.id)} />
+      ${trigger && html`<${Button} icon="close" title="Effacer la note" aria-label="Effacer la note" onClick=${() => call("clear_midi", { id: tile.id })} />`}
     </div>
-    <p class="help">Une note jouée sur un contrôleur lance cette tuile quand son set est affiché ; la vélocité règle son volume. ${connected}</p>`;
+    ${board.midiSources === 0 && html`<p class="help">Aucun contrôleur branché.</p>`}`;
+}
+
+// Tiles answer by their place in the grid, whatever the number of columns on screen.
+function OscAddress({ tile, board }) {
+  const { gridPosition: place } = board.set.tiles.find((t) => t.id === tile.id) ?? tile;
+  return html`
+    <div class="field" title="Adresse OSC de cette tuile quand son set est affiché">
+      <span>OSC</span>
+      <code>/set/selected/tile/${place.column}/${place.row}/play</code>
+    </div>`;
 }
 
 function TrimWave({ tile }) {
@@ -79,7 +87,7 @@ function TrimWave({ tile }) {
     handleDrags(canvas.current, { currentTile: () => tileById(tile.id), view: view.current, redraw: () => redraw.current() });
     return () => (shown = false);
   }, []);
-  return html`<div class="wave"><canvas ref=${canvas}></canvas></div>`;
+  return html`<div class="wave" title="La découpe s’applique au prochain lancement"><canvas ref=${canvas}></canvas></div>`;
 }
 
 function Trim({ tile }) {
@@ -90,63 +98,70 @@ function Trim({ tile }) {
     ["Fin", tile.duration - p.trimEnd],
     ["Fondu d’entrée", p.fadeInTime],
     ["Fondu de sortie", p.fadeOutTime],
+    ["Durée du fichier", tile.duration],
   ];
   return html`
     <${TrimWave} tile=${tile} />
-    <${Button} kind="btn wide" label="Ouvrir l’éditeur complet…" onClick=${() => openEditor(tile.id)} />
-    <div class="readouts">${readouts.map(([label, value]) => html`<span>${label}</span><span>${seconds(value)}</span>`)}</div>
-    <p class="help">Faites glisser les barres pour découper et les points jaunes pour régler les fondus. Durée du son : ${seconds(tile.duration)}. La découpe et la boucle s’appliquent au prochain lancement.</p>`;
+    <${Button} kind="btn wide" label="Ouvrir l’éditeur" title="${MOD} + Maj + E" onClick=${() => openEditor(tile.id)} />
+    <div class="readouts">${readouts.map(([label, value]) => html`<span>${label}</span><span>${seconds(value)}</span>`)}</div>`;
 }
 
 function TileFields({ tile, board }) {
   const edit = (change) => (value) => updateTile(tile.id, (t) => change(t, value));
-  const playAt = (usesVolumeB) => () => updateTile(tile.id, (t) => (t.player.usesVolumeB = usesVolumeB));
   const { player } = tile;
+  const preset = (label, usesVolumeB) => {
+    const on = player.usesVolumeB === usesVolumeB;
+    return html`<${Button} label=${label} kind=${on ? "on" : ""} aria-pressed=${on} onClick=${() => updateTile(tile.id, (t) => (t.player.usesVolumeB = usesVolumeB))} />`;
+  };
   return html`
-    <h3>Tuile</h3>
-    <${TextField} tile=${tile} label="Titre" field="title" />
-    <${TextField} tile=${tile} label="Icône" field="icon" placeholder="Emoji" />
-    <label class="field">
-      <span>Couleur</span>
-      <${Select} options=${Object.entries(COLORS)} value=${tile.color} onChange=${edit((t, v) => (t.color = v))} />
-    </label>
-    <${TextField} tile=${tile} label="Notes" field="notes" multiline />
-
-    <h3>Clavier</h3>
-    <${Hotkey} tile=${tile} />
-
-    <h3>MIDI</h3>
-    <${Midi} tile=${tile} board=${board} />
-
-    <h3>Lecture</h3>
-    <${Check} label="Activée" checked=${tile.isEnabled} onChange=${edit((t, v) => (t.isEnabled = v))} />
-    <${Check} label="Boucle" checked=${player.loops} onChange=${edit((t, v) => (t.player.loops = v))} />
-    <${Check} label="Favori" checked=${tile.isFavorite} onChange=${edit((t, v) => (t.isFavorite = v))} />
-    <${Check} label="Solo" checked=${tile.solo} onChange=${edit((t, v) => (t.solo = v))} />
-    <${Check} label="Maintenir pour jouer" checked=${tile.holdToPlay} onChange=${edit((t, v) => (t.holdToPlay = v))} />
-
-    <h3>Volume</h3>
-    <div class="field">
-      <span>Joue au</span>
-      <div class="segmented">
-        <${Button} label="Volume A" kind=${player.usesVolumeB ? "" : "on"} onClick=${playAt(false)} />
-        <${Button} label="Volume B" kind=${player.usesVolumeB ? "on" : ""} onClick=${playAt(true)} />
+    <section>
+      <h2>Tuile</h2>
+      <${TextField} tile=${tile} label="Titre" field="title" />
+      <${TextField} tile=${tile} label="Icône" field="icon" placeholder="Emoji" />
+      <label class="field">
+        <span>Couleur</span>
+        <${Select} options=${Object.entries(COLORS)} value=${tile.color} onChange=${edit((t, v) => (t.color = v))} />
+      </label>
+      <${TextField} tile=${tile} label="Notes" field="notes" multiline />
+    </section>
+    <section>
+      <h2>Déclencheurs</h2>
+      <${Hotkey} tile=${tile} />
+      <${Midi} tile=${tile} board=${board} />
+      <${OscAddress} tile=${tile} board=${board} />
+    </section>
+    <section>
+      <h2>Lecture</h2>
+      <div class="checks">
+        <${Check} label="Activée" checked=${tile.isEnabled} onChange=${edit((t, v) => (t.isEnabled = v))} />
+        <${Check} label="Boucle" checked=${player.loops} onChange=${edit((t, v) => (t.player.loops = v))} />
+        <${Check} label="Favori" checked=${tile.isFavorite} onChange=${edit((t, v) => (t.isFavorite = v))} />
+        <${Check} label="Solo" title="Arrête les autres sons" checked=${tile.solo} onChange=${edit((t, v) => (t.solo = v))} />
       </div>
-    </div>
-    <${Volume} tile=${tile} label="Volume A" field="volumeA" />
-    <${Volume} tile=${tile} label="Volume B" field="volumeB" />
-    <${Check} label="Muet" checked=${player.muted} onChange=${edit((t, v) => (t.player.muted = v))} />
-
-    <h3>Découpe et fondus</h3>
-    <${Trim} tile=${tile} />
-    ${!board.set.smartRules && html`<${Button} kind="btn danger wide" label="Supprimer la tuile…" onClick=${() => deleteTile(tile)} />`}
+      <${Check} label="Maintenir pour jouer" checked=${tile.holdToPlay} onChange=${edit((t, v) => (t.holdToPlay = v))} />
+    </section>
+    <section>
+      <h2>Volume</h2>
+      <div class="field">
+        <span>Volume actif</span>
+        <div class="segmented">${preset("A", false)}${preset("B", true)}</div>
+      </div>
+      <${Volume} tile=${tile} label="Volume A" field="volumeA" />
+      <${Volume} tile=${tile} label="Volume B" field="volumeB" />
+      <${Check} label="Muet" checked=${player.muted} onChange=${edit((t, v) => (t.player.muted = v))} />
+    </section>
+    <section>
+      <h2>Découpe et fondus</h2>
+      <${Trim} tile=${tile} />
+    </section>
+    ${!board.set.smartRules && html`<${Button} kind="btn danger wide" label="Supprimer la tuile" onClick=${() => deleteTile(tile.id)} />`}
   `;
 }
 
 export function Inspector({ board }) {
   const tile = board.selected;
   return html`
-    <aside id="inspector" class="inspector">
-      ${tile ? html`<${TileFields} key=${tile.id} tile=${tile} board=${board} />` : html`<div class="empty">Aucune tuile sélectionnée</div>`}
+    <aside id="inspector" class="inspector" aria-label="Tuile sélectionnée">
+      ${tile ? html`<${TileFields} key=${tile.id} tile=${tile} board=${board} />` : html`<div class="empty">Sélectionnez une tuile pour la modifier.</div>`}
     </aside>`;
 }

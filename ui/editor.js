@@ -1,6 +1,7 @@
 // The waveform editor, over the whole window.
 
 import { html, useEffect, useLayoutEffect, useRef, useState } from "./vendor/preact.js";
+import { Button } from "./controls.js";
 import { TrimEditor, Viewport, range, seconds } from "./editing.js";
 import { closeMenus } from "./overlays.js";
 import { drawWave, handleDrags, loadWaveform, pixelRatio } from "./waveform.js";
@@ -111,39 +112,41 @@ function drawOverview(canvas, { peaks, view }, tile) {
   const ratio = pixelRatio();
   const { start, end } = view.viewport.visible;
   const x = (time) => (time / tile.duration) * canvas.width;
-  ctx.strokeStyle = getComputedStyle(document.documentElement).getPropertyValue("--accent");
+  ctx.strokeStyle = getComputedStyle(document.documentElement).getPropertyValue("--signal");
   ctx.lineWidth = 1.5 * ratio;
   ctx.strokeRect(x(start), ratio, Math.max(x(end - start), 2), canvas.height - 2 * ratio);
 }
 
-function Tool({ label, title, action, disabled }) {
+function Tool({ action, ...button }) {
   const onClick = () => {
     action();
     refresh();
   };
-  return html`<button type="button" class="tool" title=${title} disabled=${disabled} onClick=${onClick}>${label}</button>`;
+  return html`<${Button} kind="tool" ...${button} onClick=${onClick} />`;
 }
 
 function Tools({ editor, previewing }) {
   const { viewport, selection } = editor.view;
   const none = !selection;
-  const sep = html`<span class="sep"></span>`;
   return html`
-    <div class="editor-head">
-      <${Tool} label="−" title="Zoom arrière (${MOD} + -)" action=${() => viewport.zoomOut()} />
-      <${Tool} label="+" title="Zoom avant (${MOD} + +)" action=${() => viewport.zoomIn()} />
-      <${Tool} label="Ajuster" title="Tout le son (${MOD} + Alt + -)" action=${() => viewport.zoomToFit()} />
-      <${Tool} label="Zoom sélection" title="${MOD} + Alt + =" disabled=${none} action=${() => viewport.zoomTo(selection)} />
-      ${sep}
-      <${Tool} label=${previewing ? "⏹ Arrêter" : "▶ Écouter"} title="Écoute la sélection, ou le son découpé sans sélection (${MOD} + Entrée)" action=${togglePreview} />
-      <${Tool} label="⏪ 5 s" title="Recule dans l’écoute ou la lecture en cours (←, Maj + ← pour 1 s)" action=${() => scan(-SCAN_STEP)} />
-      <${Tool} label="5 s ⏩" title="Avance dans l’écoute ou la lecture en cours (→, Maj + → pour 1 s)" action=${() => scan(SCAN_STEP)} />
-      ${sep}
-      <${Tool} label="Recadrer" title="${MOD} + Maj + X" disabled=${none} action=${crop} />
-      <${Tool} label="Fondu d’entrée" title="${MOD} + Maj + I" disabled=${none} action=${fadeIn} />
-      <${Tool} label="Fondu de sortie" title="${MOD} + Maj + O" disabled=${none} action=${fadeOut} />
-      ${sep}
-      <${Tool} label="Revenir à l’original" title="Retire découpe et fondus ; le fichier son n’est jamais modifié" action=${revert} />
+    <div class="editor-tools">
+      <div role="group" aria-label="Écoute">
+        <${Tool} icon="back" label="5 s" title="Reculer (←, ou Maj + ← pour 1 s)" action=${() => scan(-SCAN_STEP)} />
+        <${Tool} icon=${previewing ? "stop" : "play"} label=${previewing ? "Arrêter" : "Écouter"} title="Écoute la sélection, ou le son découpé (${MOD} + Entrée)" action=${togglePreview} />
+        <${Tool} icon="forward" label="5 s" title="Avancer (→, ou Maj + → pour 1 s)" action=${() => scan(SCAN_STEP)} />
+      </div>
+      <div role="group" aria-label="Découpe">
+        <${Tool} label="Garder la sélection" title="${MOD} + Maj + X" disabled=${none} action=${crop} />
+        <${Tool} label="Fondu d’entrée" title="${MOD} + Maj + I" disabled=${none} action=${fadeIn} />
+        <${Tool} label="Fondu de sortie" title="${MOD} + Maj + O" disabled=${none} action=${fadeOut} />
+        <${Tool} label="Tout rétablir" title="Retire découpe et fondus. Le fichier son n’est jamais modifié." action=${revert} />
+      </div>
+      <div role="group" aria-label="Zoom">
+        <${Tool} icon="zoomOut" title="Zoom arrière (${MOD} + -)" aria-label="Zoom arrière" action=${() => viewport.zoomOut()} />
+        <${Tool} icon="zoomIn" title="Zoom avant (${MOD} + +)" aria-label="Zoom avant" action=${() => viewport.zoomIn()} />
+        <${Tool} label="Sélection" title="Zoomer sur la sélection (${MOD} + Alt + =)" disabled=${none} action=${() => viewport.zoomTo(selection)} />
+        <${Tool} label="Tout" title="Voir tout le son (${MOD} + Alt + -)" action=${() => viewport.zoomToFit()} />
+      </div>
     </div>`;
 }
 
@@ -152,12 +155,12 @@ function Readouts({ tile, view }) {
   const { selection } = view;
   return html`
     <div class="editor-foot">
-      <span>Début : ${seconds(p.trimStart)}</span>
-      <span>Fin : ${seconds(tile.duration - p.trimEnd)}</span>
-      <span>Fondu d’entrée : ${seconds(p.fadeInTime)}</span>
-      <span>Fondu de sortie : ${seconds(p.fadeOutTime)}</span>
-      ${selection && html`<span>Sélection : ${seconds(selection.end - selection.start)}</span>`}
-      <span class="hint">Glissez pour sélectionner, Alt-clic pour déplacer la lecture, ${MOD} + molette pour zoomer ; les barres découpent, les points jaunes règlent les fondus.</span>
+      <span>Début <b>${seconds(p.trimStart)}</b></span>
+      <span>Fin <b>${seconds(tile.duration - p.trimEnd)}</b></span>
+      <span>Fondu d’entrée <b>${seconds(p.fadeInTime)}</b></span>
+      <span>Fondu de sortie <b>${seconds(p.fadeOutTime)}</b></span>
+      ${selection && html`<span>Sélection <b>${seconds(selection.end - selection.start)}</b></span>`}
+      <span class="hint">Glisser : sélectionner. Alt-clic : déplacer la lecture. ${MOD} + molette : zoomer.</span>
     </div>`;
 }
 
@@ -213,7 +216,7 @@ function Waves({ editor, tile }) {
   };
   return html`
     <div class="main-wave"><canvas ref=${main} onWheel=${onWheel}></canvas></div>
-    <div class="overview" title="Vue d’ensemble : cliquez ou glissez pour vous déplacer">
+    <div class="overview" title="Cliquer ou glisser pour se déplacer">
       <canvas ref=${overview} onPointerDown=${onPress} onPointerMove=${centreOn}></canvas>
     </div>`;
 }
@@ -225,16 +228,14 @@ export function Editor({ editor }) {
   if (!tile) {
     return html`
       <div id="editor" class="editor">
-        <div class="empty">Cette tuile n’existe plus</div>
-        <button type="button" class="btn" onClick=${closeEditor}>Fermer</button>
+        <div class="empty">Cette tuile n’existe plus.<${Button} label="Fermer" onClick=${closeEditor} /></div>
       </div>`;
   }
   return html`
     <div id="editor" class="editor">
       <div class="editor-head">
-        <button type="button" class="icon-btn" title="Fermer (Échap quand rien ne joue)" onClick=${closeEditor}>✕</button>
-        <h2>Éditeur — ${tile.title}</h2>
-        <button type="button" class="icon-btn" title="Tout arrêter (Échap)" onClick=${() => call("transport", { action: "stopAll" })}>⏹</button>
+        <h2>${tile.title}</h2>
+        <${Button} icon="close" kind="tool" label="Fermer" title="Échap, quand rien ne joue" onClick=${closeEditor} />
       </div>
       <${Tools} editor=${editor} previewing=${ui.board.previewing} />
       <${Waves} editor=${editor} tile=${tile} />
@@ -248,6 +249,8 @@ export function editorKey(e, mod, typing) {
   if (!editorTile()) return false;
   const { viewport, selection } = ui.editor.view;
   const withSelection = (action) => () => selection && action();
+  // By its letter: Z is elsewhere on an AZERTY keyboard.
+  const z = e.key.toLowerCase() === "z";
   const step = e.shiftKey ? FINE_SCAN_STEP : SCAN_STEP;
   const shortcuts = [
     [e.key === "Escape", () => (ui.board.sounding ? call("transport", { action: "stopAll" }) : closeEditor())],
@@ -259,8 +262,8 @@ export function editorKey(e, mod, typing) {
     [mod && e.shiftKey && e.code === "KeyX", withSelection(crop)],
     [mod && e.shiftKey && e.code === "KeyI", withSelection(fadeIn)],
     [mod && e.shiftKey && e.code === "KeyO", withSelection(fadeOut)],
-    [mod && e.shiftKey && e.code === "KeyZ", () => undo(true)],
-    [mod && !e.shiftKey && e.code === "KeyZ", () => undo(false)],
+    [mod && e.shiftKey && z, () => undo(true)],
+    [mod && !e.shiftKey && z, () => undo(false)],
     [!mod && e.key === "ArrowLeft", () => scan(-step)],
     [!mod && e.key === "ArrowRight", () => scan(step)],
   ];

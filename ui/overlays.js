@@ -1,9 +1,11 @@
 // Menus, popovers, dialogs and the notices below the board.
 
 import { html, useLayoutEffect, useRef } from "./vendor/preact.js";
+import { moveFocus } from "./arrows.js";
 import { Button } from "./controls.js";
+import { Icon } from "./icons.js";
 import { COLORS, classes } from "./labels.js";
-import { call, ui, update } from "./store.js";
+import { MOD, call, ui, update } from "./store.js";
 
 const MARGIN = 8;
 let dialogs = 0;
@@ -26,12 +28,24 @@ export function openDialog(content, buttons) {
   return new Promise((resolve) => update({ dialog: { id: ++dialogs, content, buttons, resolve } }));
 }
 
-export async function confirmDialog(title, message, action) {
-  const answer = await openDialog(html`<h2>${title}</h2><p>${message}</p>`, [
-    { label: "Annuler", value: false },
-    { label: action, danger: true, primary: true, value: true },
-  ]);
-  return answer === true;
+const clamp = (position, size, room) => `${Math.max(MARGIN, Math.min(position, room - size - MARGIN))}px`;
+
+// Takes the focus while it is open and gives it back, unless what was chosen moved it.
+function useFloating(x, y) {
+  const ref = useRef(null);
+  useLayoutEffect(() => {
+    const node = ref.current;
+    node.style.left = clamp(x, node.offsetWidth, window.innerWidth);
+    node.style.top = clamp(y, node.offsetHeight, window.innerHeight);
+  }, [x, y]);
+  useLayoutEffect(() => {
+    const before = document.activeElement;
+    ref.current.focus({ preventScroll: true });
+    return () => {
+      if (ref.current?.contains(document.activeElement)) before?.focus?.({ preventScroll: true });
+    };
+  }, []);
+  return ref;
 }
 
 function MenuItem({ item }) {
@@ -39,41 +53,48 @@ function MenuItem({ item }) {
     closeMenus();
     action();
   };
-  if (item === "sep") return html`<div class="menu-sep"></div>`;
+  if (item === "sep") return html`<div class="menu-sep" role="separator"></div>`;
   if (item.colors) {
     return html`
-      <div class="swatches">
+      <div class="swatches" role="group" aria-label="Couleur">
         ${Object.entries(COLORS).map(
-          ([color, name]) => html`<${Button} key=${color} kind=${classes(`swatch-btn color-${color}`, item.colors === color && "on")} title=${name} onClick=${pick(() => item.pick(color))} />`,
+          ([color, name]) => html`
+            <button key=${color} type="button" role="menuitemradio" tabindex="-1" class="swatch-btn color-${color}" aria-checked=${item.colors === color} title=${name} aria-label=${name} onClick=${pick(() => item.pick(color))}>
+              ${item.colors === color && html`<${Icon} name="check" size="12" />`}
+            </button>`,
         )}
       </div>`;
   }
+  const checkable = item.checked !== undefined;
   return html`
-    <button type="button" class=${classes("menu-item", item.danger && "danger")} disabled=${item.disabled} onClick=${pick(item.action)}>
-      <span>${item.checked ? "✓ " : ""}${item.label}</span>
-      ${item.shortcut && html`<span class="shortcut">${item.shortcut}</span>`}
+    <button type="button" role=${checkable ? "menuitemcheckbox" : "menuitem"} aria-checked=${checkable ? item.checked : undefined} tabindex="-1" class=${classes("menu-item", item.danger && "danger")} disabled=${item.disabled} onClick=${pick(item.action)}>
+      <span class="menu-check">${item.checked && html`<${Icon} name="check" size="12" />`}</span>
+      <span class="label">${item.label}</span>
+      ${item.shortcut && html`<kbd>${item.shortcut}</kbd>`}
     </button>`;
 }
 
 function Menu({ x, y, items }) {
-  const ref = useRef(null);
-  useLayoutEffect(() => {
-    const menu = ref.current;
-    menu.style.left = `${Math.min(x, window.innerWidth - menu.offsetWidth - MARGIN)}px`;
-    menu.style.top = `${Math.min(y, window.innerHeight - menu.offsetHeight - MARGIN)}px`;
-  }, [x, y, items]);
-  return html`<div id="menu" class="menu" role="menu" ref=${ref}>${items.map((item, i) => html`<${MenuItem} key=${i} item=${item} />`)}</div>`;
+  const ref = useFloating(x, y);
+  const onKeyDown = (e) => {
+    const list = [...ref.current.querySelectorAll("button:not(:disabled)")];
+    if (e.key === "Tab") {
+      e.preventDefault();
+      closeMenus();
+    } else if (ref.current === document.activeElement && (e.key === "ArrowDown" || e.key === "ArrowUp")) {
+      e.preventDefault();
+      list.at(e.key === "ArrowDown" ? 0 : -1).focus();
+    } else {
+      moveFocus(e, list);
+    }
+  };
+  return html`<div id="menu" class="menu" role="menu" tabindex="-1" ref=${ref} onKeyDown=${onKeyDown}>${items.map((item, i) => html`<${MenuItem} key=${i} item=${item} />`)}</div>`;
 }
 
 function Popover({ anchor, content: Content }) {
-  const ref = useRef(null);
-  useLayoutEffect(() => {
-    const box = anchor.getBoundingClientRect();
-    const popover = ref.current;
-    popover.style.left = `${Math.max(MARGIN, Math.min(box.left, window.innerWidth - popover.offsetWidth - MARGIN))}px`;
-    popover.style.top = `${box.bottom + 6}px`;
-  }, [anchor]);
-  return html`<div id="popover" class="popover" ref=${ref}><${Content} /></div>`;
+  const box = anchor.getBoundingClientRect();
+  const ref = useFloating(box.left, box.bottom + 6);
+  return html`<div id="popover" class="popover" tabindex="-1" ref=${ref}><${Content} /></div>`;
 }
 
 function Dialog({ content, buttons, resolve }) {
@@ -89,7 +110,7 @@ function Dialog({ content, buttons, resolve }) {
     <dialog id="dialog" class="dialog" ref=${ref} onClose=${() => finish(undefined)}>
       <div class="dialog-body">${content}</div>
       <div class="dialog-foot">
-        ${buttons.map((b) => html`<${Button} key=${b.label} label=${b.label} kind=${classes("btn", b.primary && "primary", b.danger && "danger")} onClick=${() => finish(b.value)} />`)}
+        ${buttons.map((b) => html`<${Button} key=${b.label} label=${b.label} kind=${classes("btn", b.primary && "primary")} onClick=${() => finish(b.value)} />`)}
       </div>
     </dialog>`;
 }
@@ -102,11 +123,12 @@ export function Overlays() {
   `;
 }
 
-function ErrorNotice({ message, onDismiss }) {
+function Notice({ message, error, onDismiss, disabled, children }) {
   return html`
-    <div class="notice error" role="alert">
+    <div class=${classes("notice", error && "error")} role=${error ? "alert" : "status"}>
       <p>${message}</p>
-      <${Button} label="Fermer" onClick=${onDismiss} />
+      ${children}
+      <${Button} icon="close" kind="icon-btn" title="Fermer" aria-label="Fermer" disabled=${disabled} onClick=${onDismiss} />
     </div>`;
 }
 
@@ -116,20 +138,22 @@ async function installUpdate() {
   update({ installing: false });
 }
 
-// Errors and the update offer sit below the board: a dialog would take the keys away from a
-// running show.
-export function Notices() {
-  const { board, commandError, installing } = ui;
+// Below the board rather than in a dialog, which would take the keys away from a running show.
+export function Notices({ board }) {
+  const { commandError, installing } = ui;
   return html`
-    ${commandError && html`<${ErrorNotice} key="command" message=${commandError} onDismiss=${() => update({ commandError: null })} />`}
-    ${board?.error && html`<${ErrorNotice} key="board" message=${board.error} onDismiss=${() => call("dismiss_error")} />`}
-    ${board?.availableUpdate &&
+    ${commandError && html`<${Notice} key="command" error message=${commandError} onDismiss=${() => update({ commandError: null })} />`}
+    ${board.error && html`<${Notice} key="board" error message=${board.error} onDismiss=${() => call("dismiss_error")} />`}
+    ${board.undo &&
+    html`
+      <${Notice} key="undo" message="${board.undo}." onDismiss=${() => call("dismiss_undo")}>
+        <${Button} label="Rétablir" title="Rétablir (${MOD} + Z)" onClick=${() => call("undo_delete")} />
+      <//>`}
+    ${board.availableUpdate &&
     !ui.updateLater &&
     html`
-      <div class="notice" key="update">
-        <p>Soundboard ${board.availableUpdate} est disponible.</p>
-        <${Button} label="Plus tard" disabled=${installing} onClick=${() => update({ updateLater: true })} />
+      <${Notice} key="update" message="Soundboard ${board.availableUpdate} est disponible." disabled=${installing} onDismiss=${() => update({ updateLater: true })}>
         <${Button} label=${installing ? "Téléchargement…" : "Installer et redémarrer"} disabled=${installing} onClick=${installUpdate} />
-      </div>`}
+      <//>`}
   `;
 }

@@ -31,7 +31,7 @@ function Rule({ rule, onChange, onRemove }) {
       html`
         <${Select} options=${[["true", "est"], ["false", "n’est pas"]]} value=${String(rule.value)} onChange=${(value) => edit({ value: value === "true" })} />
         <${Select} options=${FLAGS} value=${rule.flag} onChange=${(flag) => edit({ flag })} />`}
-      <${Button} label="✕" kind="icon-btn" title="Retirer la règle" onClick=${onRemove} />
+      <${Button} icon="close" kind="icon-btn" title="Retirer la règle" aria-label="Retirer la règle" onClick=${onRemove} />
     </div>`;
 }
 
@@ -58,7 +58,7 @@ function Rules({ title, initial, onEdit }) {
       <${Select} options=${[["all", "toutes les règles"], ["any", "au moins une règle"]]} value=${rules.match} onChange=${(match) => change({ match })} />
     </div>
     ${rules.rules.map((rule, i) => html`<${Rule} key=${i} rule=${rule} onChange=${(edited) => setList(rules.rules.map((r, n) => (n === i ? edited : r)))} onRemove=${() => setList(rules.rules.filter((_, n) => n !== i))} />`)}
-    <${Button} label="+ Ajouter une règle" onClick=${() => setList([...rules.rules, NEW_RULES.flag])} />
+    <${Button} icon="add" label="Ajouter une règle" onClick=${() => setList([...rules.rules, NEW_RULES.flag])} />
     <p class="help">${count} tuile${s(count)} des sets normaux correspond${count > 1 ? "ent" : ""} à ces règles.</p>`;
 }
 

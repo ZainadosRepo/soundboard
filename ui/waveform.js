@@ -49,7 +49,7 @@ export function drawWave(canvas, { peaks, tile, view, playhead, handles = true }
     ctx.fillText("Chargement…", 10 * ratio, height / 2);
   } else {
     const { visible } = view.viewport;
-    const [kept, cut] = [color("--accent"), color("--faint")];
+    const [kept, cut] = [color("--paper"), color("--disabled")];
     const middle = height / 2;
     columns(peaks, visible.start / duration, visible.end / duration, width).forEach((bar, i) => {
       ctx.fillStyle = i >= startX && i <= endX ? kept : cut;
@@ -59,14 +59,14 @@ export function drawWave(canvas, { peaks, tile, view, playhead, handles = true }
     });
   }
   if (view.selection) {
-    ctx.fillStyle = "rgba(124, 108, 255, 0.2)";
+    ctx.fillStyle = color("--selection");
     const from = x(view.selection.start);
     ctx.fillRect(from, 0, Math.max(x(view.selection.end) - from, 1), height);
   }
   ctx.fillStyle = "rgba(0, 0, 0, 0.3)";
   ctx.fillRect(0, 0, Math.max(startX, 0), height);
   ctx.fillRect(endX, 0, Math.max(width - endX, 0), height);
-  ctx.strokeStyle = color("--yellow");
+  ctx.strokeStyle = color("--signal");
   ctx.lineWidth = 1.5 * ratio;
   ctx.beginPath();
   ctx.moveTo(startX, height);
@@ -75,19 +75,21 @@ export function drawWave(canvas, { peaks, tile, view, playhead, handles = true }
   ctx.lineTo(endX, height);
   ctx.stroke();
   if (handles) {
-    ctx.fillStyle = "#fff";
+    ctx.fillStyle = color("--signal");
     ctx.fillRect(startX - ratio, 0, 2 * ratio, height);
     ctx.fillRect(endX - ratio, 0, 2 * ratio, height);
-    ctx.fillStyle = color("--yellow");
+    const radius = 5.5 * ratio;
     for (const dot of [fadeInX, fadeOutX]) {
+      // Whole at the edges of the sound, but not brought back when zoomed past.
+      const inside = dot < 0 || dot > width ? dot : Math.min(Math.max(dot, radius), width - radius);
       ctx.beginPath();
-      ctx.arc(dot, 9 * ratio, 5.5 * ratio, 0, Math.PI * 2);
+      ctx.arc(inside, 9 * ratio, radius, 0, Math.PI * 2);
       ctx.fill();
     }
   }
   if (playhead != null) {
-    ctx.fillStyle = "#fff";
-    ctx.fillRect(x(playhead) - ratio / 2, 0, ratio, height);
+    ctx.fillStyle = color("--playhead");
+    ctx.fillRect(x(playhead) - ratio, 0, 2 * ratio, height);
   }
 }
 

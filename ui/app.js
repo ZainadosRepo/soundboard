@@ -2,6 +2,7 @@
 
 import { html, render } from "./vendor/preact.js";
 import { Board } from "./board.js";
+import { Deck } from "./deck.js";
 import { Editor } from "./editor.js";
 import { Inspector } from "./inspector.js";
 import { Notices, Overlays, closeMenus } from "./overlays.js";
@@ -17,12 +18,12 @@ const $ = (id) => document.getElementById(id);
 function App() {
   const { board, editor, inspectorOpen } = ui;
   return html`
-    <div class="app">
+    <div class="app" inert=${!!editor}>
       <${Sidebar} board=${board} />
       <main class="main">
         <${Toolbar} board=${board} />
         <${Board} board=${board} />
-        <div id="drop-hint" class="drop-hint" hidden=${!ui.dropping}></div>
+        ${ui.dropping && html`<div class="drop-hint"></div>`}
       </main>
       ${inspectorOpen && html`<${Inspector} board=${board} />`}
     </div>
@@ -31,7 +32,8 @@ function App() {
 
 onDraw(() => {
   if (!ui.board) return;
-  render(html`<${Notices} />`, $("notices"));
+  render(html`<${Notices} board=${ui.board} />`, $("notices"));
+  render(html`<${Deck} board=${ui.board} />`, $("deck"));
   render(html`<${Overlays} />`, $("overlays"));
   if (!isHolding()) render(html`<${App} />`, $("screen"));
 });

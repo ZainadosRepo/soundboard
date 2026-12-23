@@ -9,7 +9,7 @@ import { MAC, call, ui } from "./store.js";
 
 const heldKeys = new HeldKeys();
 
-export const isTyping = (target) => target instanceof HTMLElement && (target.matches("input:not([type=range]):not([type=checkbox]), textarea, select") || target.isContentEditable);
+export const isTyping = (target) => target instanceof HTMLElement && (target.matches("input:not([type=range], [type=checkbox], [type=radio]), textarea, select") || target.isContentEditable);
 
 function shortcutFor(e, mod) {
   const { selected } = ui.board;
@@ -17,6 +17,7 @@ function shortcutFor(e, mod) {
   const shortcuts = [
     [mod && e.key === "Enter", () => transport("playSelection")],
     [mod && !e.shiftKey && e.code === "KeyR", () => call("reset_list")],
+    [mod && !e.shiftKey && e.key.toLowerCase() === "z", () => ui.board.undo && call("undo_delete")],
     [mod && e.shiftKey && e.code === "KeyD", () => master("toggleAB")],
     [mod && e.key === "ArrowUp", () => master("up")],
     [mod && e.key === "ArrowDown", () => master("down")],
@@ -28,6 +29,7 @@ function shortcutFor(e, mod) {
     [mod && e.code === "KeyI", toggleInspector],
     [mod && e.shiftKey && e.code === "KeyE", () => selected && openEditor(selected.id)],
     [mod && e.key === ",", openSettings],
+    [plain && e.key.startsWith("Arrow") && document.activeElement === document.body, () => document.querySelector("#board [tabindex='0']")?.focus()],
     [plain && e.key === " ", () => transport("pauseAll")],
     [plain && e.key === "-", () => transport("fadeOutAll")],
     [plain && e.key === "Escape", () => transport("stopAll")],
@@ -42,6 +44,8 @@ function onKeyDown(e) {
   const typing = isTyping(e.target);
   if (ui.editor && editorKey(e, mod, typing)) return e.preventDefault();
   if (typing) return;
+  // Space is taken: Enter ticks a focused box.
+  if (e.key === "Enter" && !mod && e.target.matches?.("[type=checkbox], [type=radio]")) return e.target.click();
   const action = shortcutFor(e, mod);
   if (action) {
     e.preventDefault();
