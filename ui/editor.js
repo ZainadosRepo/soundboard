@@ -160,7 +160,7 @@ function Readouts({ tile, view }) {
       <span>Fondu d’entrée <b>${seconds(p.fadeInTime)}</b></span>
       <span>Fondu de sortie <b>${seconds(p.fadeOutTime)}</b></span>
       ${selection && html`<span>Sélection <b>${seconds(selection.end - selection.start)}</b></span>`}
-      <span class="hint">Glisser : sélectionner. Alt-clic : déplacer la lecture. ${MOD} + molette : zoomer.</span>
+      <span class="hint">Glisser : sélectionner. Points orange : fondus. Alt-clic : déplacer la lecture. ${MOD} + molette : zoomer.</span>
     </div>`;
 }
 
