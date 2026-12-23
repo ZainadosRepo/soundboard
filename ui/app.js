@@ -246,7 +246,8 @@ function renderSidebar() {
         if (done) return;
         done = true;
         renamingSet = null;
-        if (save) call("rename_set", { id: set.id, title: input.value });
+        // An empty or unchanged title sends no board update to close the field.
+        if (save) call("rename_set", { id: set.id, title: input.value }).then(render);
         else render();
       };
       input.addEventListener("keydown", (e) => {
@@ -695,8 +696,9 @@ function drawWave(canvas, { peaks, tile, view, playhead, handles = true }) {
     const keptStart = x(player.trimStart);
     const keptEnd = x(duration - player.trimEnd);
     const mid = height / 2;
+    const [kept, cut] = [style.getPropertyValue("--accent"), style.getPropertyValue("--faint")];
     bars.forEach((bar, i) => {
-      ctx.fillStyle = i >= keptStart && i <= keptEnd ? style.getPropertyValue("--accent") : style.getPropertyValue("--faint");
+      ctx.fillStyle = i >= keptStart && i <= keptEnd ? kept : cut;
       const top = mid - Math.max(bar.high, 0) * mid;
       const bottom = mid - Math.min(bar.low, 0) * mid;
       ctx.fillRect(i, top, 1, Math.max(bottom - top, 1));
@@ -986,14 +988,20 @@ function selectOrJump(canvas, down) {
 
 let playhead = null;
 
+function drawMainWave() {
+  const tile = editor?.built && editorTile();
+  const main = $("editor").querySelector("canvas");
+  if (tile && main) drawWave(main, { peaks: editor.peaks, tile, view: editor.view, playhead });
+}
+
 function redrawEditor() {
   if (!editor?.built) return;
   const tile = editorTile();
   if (!tile) return;
+  drawMainWave();
   const root = $("editor");
-  const [main, overview] = root.querySelectorAll("canvas");
-  if (!main) return;
-  drawWave(main, { peaks: editor.peaks, tile, view: editor.view, playhead });
+  const [, overview] = root.querySelectorAll("canvas");
+  if (!overview) return;
   const full = { viewport: new Viewport(tile.duration), draft: null, selection: null };
   drawWave(overview, { peaks: editor.peaks, tile, view: full, handles: false });
   const ctx = overview.getContext("2d");
@@ -1035,7 +1043,7 @@ setInterval(async () => {
   const next = sounding ? await invoke("playhead", { id: editor.id }).catch(() => null) : null;
   if (next !== playhead) {
     playhead = next;
-    redrawEditor();
+    drawMainWave();
   }
 }, 50);
 
@@ -1567,6 +1575,7 @@ document.addEventListener("contextmenu", (e) => {
 });
 
 listen("board", (event) => {
+  if (state && event.payload.revision < state.revision) return;
   state = event.payload;
   render();
 });
@@ -1575,6 +1584,7 @@ listen("tauri://drag-leave", () => ($("drop-hint").hidden = true));
 listen("tauri://drag-drop", () => ($("drop-hint").hidden = true));
 
 invoke("snapshot").then((snapshot) => {
+  if (state && snapshot.revision < state.revision) return;
   state = snapshot;
   render();
 });

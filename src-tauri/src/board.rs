@@ -22,9 +22,12 @@ use soundboard_core::url_command::{LinkTileAction, UrlCommand};
 use soundboard_core::Uuid;
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::time::{Instant, SystemTime, UNIX_EPOCH};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 pub const GRID_COLUMNS: i32 = 6;
+/// Groups quick successive changes into one write.
+const SAVE_DELAY: Duration = Duration::from_millis(500);
 
 pub enum Effect {
     Osc(OscMessage),
@@ -61,7 +64,12 @@ pub struct Board {
     /// Sets changed but not yet written: saves are grouped so dragging a slider or triggering
     /// tiles quickly doesn't rewrite the set each time.
     pending_saves: HashMap<Uuid, SoundSet>,
-    pub dirty_since: Option<Instant>,
+    prefs_changed: bool,
+    dirty_since: Option<Instant>,
+    /// Held while sets and settings are written or deleted, see `take_due_writes`.
+    disk: Arc<Mutex<()>>,
+    /// What the UI was last given.
+    shown: Option<Snapshot>,
     error: Option<String>,
     /// Version of a newer release, once found.
     pub available_update: Option<String>,
@@ -119,7 +127,10 @@ impl Board {
             durations: HashMap::new(),
             durations_asked: HashSet::new(),
             pending_saves: HashMap::new(),
+            prefs_changed: false,
             dirty_since: None,
+            disk: Arc::default(),
+            shown: None,
             error,
             available_update: None,
             midi_learning: None,
@@ -225,10 +236,14 @@ impl Board {
         if !self.library.remove_set(id) {
             return;
         }
-        // A pending save would write the deleted set back.
+        // A pending save, or one being written, would put the deleted set back.
         self.pending_saves.remove(&id);
         self.selection_changed();
-        if let Some(Err(e)) = self.store.as_ref().map(|s| s.delete(id)) {
+        let deleted = {
+            let _writing = self.disk.lock().expect("disk");
+            self.store.as_ref().map(|s| s.delete(id))
+        };
+        if let Some(Err(e)) = deleted {
             self.fail(format!("Impossible de supprimer « {} » : {e}", set.title));
         }
     }
@@ -371,11 +386,15 @@ impl Board {
         edited.list_index = slot.list_index;
         edited.hotkey = slot.hotkey.clone();
         edited.midi_trigger = slot.midi_trigger;
+        let cut = |t: &Tile| (t.player.trim_start, t.player.trim_end);
+        let recut = cut(slot) != cut(&edited);
         *slot = edited.clone();
         self.library.replace(set.clone());
         self.engine.update(edited.id, &edited.player);
         self.save(set);
-        self.preload();
+        if recut {
+            self.preload();
+        }
     }
 
     fn edit_tile(&mut self, id: Uuid, change: impl FnOnce(&mut Tile)) {
@@ -1146,10 +1165,10 @@ impl Board {
 
     // ---------- persistence
 
+    /// Writes the settings shortly, like `save`: a volume slider changes them at every step.
     pub fn save_prefs(&mut self) {
-        if let Err(e) = self.prefs.save() {
-            self.fail(e);
-        }
+        self.prefs_changed = true;
+        self.dirty_since.get_or_insert_with(Instant::now);
     }
 
     /// Called on every change of the shown set.
@@ -1166,18 +1185,48 @@ impl Board {
         self.dirty_since.get_or_insert_with(Instant::now);
     }
 
-    /// Writes every pending set now; also called when the app quits.
-    pub fn flush_saves(&mut self) {
+    fn take_writes(&mut self) -> Writes {
         self.dirty_since = None;
-        let sets: Vec<SoundSet> = self.pending_saves.drain().map(|(_, s)| s).collect();
-        for set in sets {
-            if let Some(Err(e)) = self.store.as_ref().map(|s| s.save(&set)) {
-                self.fail(format!("Impossible d’enregistrer « {} » : {e}", set.title));
-            }
+        Writes {
+            store: self.store.clone(),
+            sets: self.pending_saves.drain().map(|(_, s)| s).collect(),
+            prefs: std::mem::take(&mut self.prefs_changed).then(|| self.prefs.clone()),
+        }
+    }
+
+    /// Changes old enough to be written, for the caller to write without holding the board: a
+    /// tile must not wait for the disk to start. They come with the lock to take before letting
+    /// go of the board, so nothing deletes or reads those files in between.
+    pub fn take_due_writes(&mut self) -> Option<(Writes, Arc<Mutex<()>>)> {
+        let due = self.dirty_since.is_some_and(|t| t.elapsed() >= SAVE_DELAY);
+        due.then(|| (self.take_writes(), self.disk.clone()))
+    }
+
+    /// Writes everything pending now: before an export, an update, or when the app quits.
+    pub fn flush_saves(&mut self) {
+        let writes = self.take_writes();
+        let written = {
+            let _writing = self.disk.lock().expect("disk");
+            writes.write()
+        };
+        if let Err(e) = written {
+            self.fail(e);
         }
     }
 
     // ---------- what the UI shows
+
+    /// What the UI has to show now, unless it already does: many messages from controllers
+    /// change nothing.
+    pub fn changed_snapshot(&mut self) -> Option<Snapshot> {
+        let mut snapshot = self.snapshot();
+        if self.shown.as_ref() == Some(&snapshot) {
+            return None;
+        }
+        snapshot.revision += 1;
+        self.shown = Some(snapshot.clone());
+        Some(snapshot)
+    }
 
     pub fn snapshot(&self) -> Snapshot {
         let shown = self.shown_set();
@@ -1199,6 +1248,7 @@ impl Board {
                 tile: t.clone(),
             });
         Snapshot {
+            revision: self.shown.as_ref().map_or(0, |s| s.revision),
             sets: self
                 .library
                 .sets()
@@ -1239,9 +1289,37 @@ fn now() -> f64 {
         .map_or(0.0, |d| d.as_secs_f64())
 }
 
-#[derive(Clone, Serialize)]
+/// Sets and settings to put on disk.
+pub struct Writes {
+    store: Option<SetStore>,
+    sets: Vec<SoundSet>,
+    prefs: Option<Prefs>,
+}
+
+impl Writes {
+    pub fn write(self) -> Result<(), String> {
+        let mut problems = vec![];
+        for set in &self.sets {
+            if let Some(Err(e)) = self.store.as_ref().map(|s| s.save(set)) {
+                problems.push(format!("Impossible d’enregistrer « {} » : {e}", set.title));
+            }
+        }
+        if let Some(Err(e)) = self.prefs.map(|p| p.save()) {
+            problems.push(e);
+        }
+        if problems.is_empty() {
+            Ok(())
+        } else {
+            Err(problems.join("\n"))
+        }
+    }
+}
+
+#[derive(Clone, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Snapshot {
+    /// Grows with each change: events sent from several threads can arrive out of order.
+    revision: u64,
     sets: Vec<SetSummary>,
     set: SetView,
     selected: Option<TileView>,
@@ -1258,7 +1336,7 @@ pub struct Snapshot {
     can_delete_set: bool,
 }
 
-#[derive(Clone, Serialize)]
+#[derive(Clone, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct SetSummary {
     id: Uuid,
@@ -1267,7 +1345,7 @@ struct SetSummary {
     count: usize,
 }
 
-#[derive(Clone, Serialize)]
+#[derive(Clone, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct SetView {
     id: Uuid,
@@ -1280,7 +1358,7 @@ struct SetView {
     tiles: Vec<TileView>,
 }
 
-#[derive(Clone, Serialize)]
+#[derive(Clone, PartialEq, Serialize)]
 #[serde(rename_all = "camelCase")]
 struct TileView {
     #[serde(flatten)]
@@ -1321,6 +1399,60 @@ mod tests {
         let id = board.sound_set().tiles.last().unwrap().id;
         board.edit_tile(id, |t| t.hold_to_play = true);
         id
+    }
+
+    #[test]
+    fn only_changes_are_shown() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut board = silent_board(dir.path());
+        let first = board.changed_snapshot().expect("nothing was shown yet");
+        assert_eq!(board.snapshot().revision, first.revision);
+        board.release(Uuid::new_v4());
+        assert!(board.changed_snapshot().is_none());
+        board.add_set();
+        let second = board.changed_snapshot().expect("a new set");
+        assert!(second.revision > first.revision);
+    }
+
+    #[test]
+    fn changes_are_written_together_and_not_at_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut board = silent_board(dir.path());
+        board.flush_saves();
+        let settings = dir.path().join("settings.json");
+        std::fs::remove_file(&settings).unwrap();
+        for step in 1..=9 {
+            board.edit_master(|m| m.volume_a = step as f32 / 10.0);
+        }
+        assert!(board.take_due_writes().is_none(), "more may follow");
+        assert!(!settings.exists());
+        board.dirty_since = Some(Instant::now() - SAVE_DELAY);
+        let (writes, _disk) = board.take_due_writes().unwrap();
+        writes.write().unwrap();
+        assert_eq!(Prefs::load(settings).0.master.volume_a, 0.9);
+        assert!(board.take_due_writes().is_none());
+    }
+
+    #[test]
+    fn a_set_deleted_while_it_is_written_stays_deleted() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut board = silent_board(dir.path());
+        board.add_set();
+        let id = board.sound_set().id;
+        let writes = board.take_writes();
+        let disk = board.disk.clone();
+        let (started, wait) = std::sync::mpsc::channel();
+        let writer = std::thread::spawn(move || {
+            let _writing = disk.lock().unwrap();
+            started.send(()).unwrap();
+            std::thread::sleep(Duration::from_millis(100));
+            writes.write().unwrap();
+        });
+        wait.recv().unwrap();
+        board.delete_set(id);
+        writer.join().unwrap();
+        let sets = board.store.as_ref().unwrap().load_all().unwrap().sets;
+        assert!(sets.iter().all(|s| s.id != id));
     }
 
     #[test]

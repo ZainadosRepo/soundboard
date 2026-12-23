@@ -49,7 +49,7 @@ impl App {
         let (result, effects, snapshot) = {
             let mut board = self.board.lock().expect("board");
             let result = change(&mut board);
-            (result, board.take_effects(), board.snapshot())
+            (result, board.take_effects(), board.changed_snapshot())
         };
         self.finish(effects, snapshot);
         result
@@ -57,7 +57,7 @@ impl App {
 
     /// Kept out of the generic `with`: the duration thread calls back into `with`, which would
     /// otherwise instantiate itself without end.
-    fn finish(self: &Arc<Self>, effects: Vec<Effect>, snapshot: board::Snapshot) {
+    fn finish(self: &Arc<Self>, effects: Vec<Effect>, snapshot: Option<board::Snapshot>) {
         for effect in effects {
             match effect {
                 Effect::Osc(message) => self.osc.send(&message),
@@ -69,8 +69,22 @@ impl App {
                 }
             }
         }
-        if let Err(e) = self.handle.emit("board", snapshot) {
+        if let Some(Err(e)) = snapshot.map(|s| self.handle.emit("board", s)) {
             eprintln!("board update not sent: {e}");
+        }
+    }
+
+    fn save_due(self: &Arc<Self>) {
+        let mut board = self.board.lock().expect("board");
+        let Some((writes, disk)) = board.take_due_writes() else {
+            return;
+        };
+        let writing = disk.lock().expect("disk");
+        drop(board);
+        let written = writes.write();
+        drop(writing);
+        if let Err(e) = written {
+            self.with(|b| b.fail(e));
         }
     }
 
@@ -605,15 +619,7 @@ pub fn run() {
                 .name("saver".into())
                 .spawn(move || loop {
                     thread::sleep(Duration::from_millis(200));
-                    let due = saver
-                        .board
-                        .lock()
-                        .expect("board")
-                        .dirty_since
-                        .is_some_and(|t| t.elapsed() >= Duration::from_millis(500));
-                    if due {
-                        saver.with(Board::flush_saves);
-                    }
+                    saver.save_due();
                 })?;
 
             app.apply_osc();
