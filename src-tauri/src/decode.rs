@@ -3,6 +3,8 @@
 
 use rubato::{FftFixedIn, Resampler};
 use std::fs::File;
+use std::ops::RangeInclusive;
+use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::Path;
 use symphonia::core::audio::SampleBuffer;
 use symphonia::core::codecs::{DecoderOptions, CODEC_TYPE_NULL};
@@ -53,8 +55,19 @@ fn open(path: &Path) -> Result<Box<dyn FormatReader>, String> {
         .map_err(|_| "format audio non reconnu".to_owned())
 }
 
+/// Runs a decoder on a file that may be damaged or made to harm: should it crash, only that
+/// sound fails.
+fn guarded<T>(read: impl FnOnce() -> Result<T, String>) -> Result<T, String> {
+    catch_unwind(AssertUnwindSafe(read))
+        .unwrap_or_else(|_| Err("le fichier audio est endommagé".into()))
+}
+
 /// Length of the whole file in seconds, from its header when it says, otherwise by decoding.
 pub fn duration(path: &Path) -> Result<f64, String> {
+    guarded(|| read_duration(path))
+}
+
+fn read_duration(path: &Path) -> Result<f64, String> {
     let format = open(path)?;
     let track = format
         .tracks()
@@ -66,16 +79,19 @@ pub fn duration(path: &Path) -> Result<f64, String> {
     {
         return Ok(frames as f64 / f64::from(rate));
     }
-    let decoded = decode(path)?;
+    let decoded = decode_up_to(path, MAX_SAMPLES)?;
     Ok(decoded.frames() as f64 / f64::from(decoded.rate))
 }
 
-/// Samples decoded at most, all channels together: two hours of 48 kHz stereo, 2.8 GB. A small
-/// file can claim far more and exhaust the memory.
-const MAX_SAMPLES: usize = 2 * 2 * 3600 * 48_000;
+/// What a sound may decode to: a small file can claim far more and exhaust the memory, here or
+/// once converted to the rate of the output.
+const MAX_SECONDS: usize = 2 * 3600;
+/// All channels together: two hours of 48 kHz stereo, 2.8 GB.
+const MAX_SAMPLES: usize = MAX_SECONDS * 48_000 * 2;
+const RATES: RangeInclusive<u32> = 4_000..=768_000;
 
 pub fn decode(path: &Path) -> Result<Decoded, String> {
-    decode_up_to(path, MAX_SAMPLES)
+    guarded(|| decode_up_to(path, MAX_SAMPLES))
 }
 
 fn decode_up_to(path: &Path, max_samples: usize) -> Result<Decoded, String> {
@@ -119,15 +135,19 @@ fn decode_up_to(path: &Path, max_samples: usize) -> Result<Decoded, String> {
         if out.channels.is_empty() {
             out.channels = vec![Vec::new(); count];
             out.rate = spec.rate;
+            if !RATES.contains(&out.rate) {
+                return Err(format!("fréquence de {} Hz non prise en charge", out.rate));
+            }
         }
         let mut samples = SampleBuffer::<f32>::new(buffer.capacity() as u64, spec);
         samples.copy_interleaved_ref(buffer);
         append(&mut out.channels, samples.samples(), count);
-        if out.frames() * out.channels.len() > max_samples {
+        let max_frames = MAX_SECONDS * out.rate as usize;
+        if out.frames() > max_frames.min(max_samples / out.channels.len()) {
             return Err("le son est trop long (deux heures au plus)".into());
         }
     }
-    if out.channels.is_empty() || out.rate == 0 {
+    if out.channels.is_empty() {
         return Err("le fichier ne contient aucun son".into());
     }
     Ok(out)
@@ -319,6 +339,21 @@ pub(crate) mod tests {
         assert!(decode_up_to(&path, 88_200).is_ok());
         let error = decode_up_to(&path, 88_199).err().unwrap();
         assert!(error.contains("trop long"), "{error}");
+    }
+
+    #[test]
+    fn rates_no_sound_has_are_refused() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("rate.wav");
+        for rate in [0, 1, 3_999, 768_001, u32::MAX - 4] {
+            write_wav(&path, 1.0, 44_100, 1);
+            let mut bytes = std::fs::read(&path).unwrap();
+            bytes[24..28].copy_from_slice(&rate.to_le_bytes());
+            std::fs::write(&path, bytes).unwrap();
+            assert!(region(&path, 0.0, 0.0, 48_000, "x").is_err(), "{rate} Hz");
+            // Whatever the header says, reading it never takes the app down.
+            let _ = duration(&path);
+        }
     }
 
     #[test]

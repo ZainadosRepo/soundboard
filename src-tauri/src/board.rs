@@ -20,7 +20,7 @@ use soundboard_core::store::{SetStore, PACKAGE_EXTENSION};
 use soundboard_core::text::same_name;
 use soundboard_core::url_command::{LinkTileAction, UrlCommand};
 use soundboard_core::Uuid;
-use std::collections::{BTreeSet, HashMap};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
@@ -56,6 +56,8 @@ pub struct Board {
     selected_tile: Option<Uuid>,
     /// Sound lengths by file id.
     durations: HashMap<Uuid, f64>,
+    /// Sounds whose length was asked for: an unreadable one is not read again and again.
+    durations_asked: HashSet<Uuid>,
     /// Sets changed but not yet written: saves are grouped so dragging a slider or triggering
     /// tiles quickly doesn't rewrite the set each time.
     pending_saves: HashMap<Uuid, SoundSet>,
@@ -115,6 +117,7 @@ impl Board {
             prefs,
             selected_tile: None,
             durations: HashMap::new(),
+            durations_asked: HashSet::new(),
             pending_saves: HashMap::new(),
             dirty_since: None,
             error,
@@ -1095,7 +1098,7 @@ impl Board {
         }
         let missing: Vec<(Uuid, PathBuf)> = tiles
             .iter()
-            .filter(|t| !self.durations.contains_key(&t.file_id))
+            .filter(|t| self.durations_asked.insert(t.file_id))
             .filter_map(|t| {
                 let set = self.library.set_containing(t.id)?;
                 Some((t.file_id, store.sound_path(t, set.id)))

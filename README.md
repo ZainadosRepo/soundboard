@@ -75,7 +75,7 @@ L'éditeur de forme d'onde (**Ouvrir l'éditeur complet…**) ajoute le zoom (Ct
 
 - **Grille** ou **liste** (boutons ▦ ☰). En liste, **Options** règle ce qui se passe à la fin d'un son : s'arrêter, sélectionner le suivant (Ctrl + Entrée le lance) ou enchaîner sur le suivant avec un fondu enchaîné. Les sons déjà joués sont cochés ; Ctrl + R remet la liste à zéro.
 - **Smart set** : montre les tuiles des autres sets qui suivent des règles (favori, couleur, titre, boucle…).
-- **Exporter / importer** (menu **⋯**) : un set et ses sons tiennent dans un seul fichier `.soundset`, à ouvrir sur un autre ordinateur (double-clic ou glisser sur la fenêtre). Le fichier contient les titres, les notes et les réglages des tuiles, et les sons avec leurs métadonnées (artiste, commentaires…) ; il ne contient ni le nom d'origine des fichiers, ni la date de lecture des tuiles.
+- **Exporter / importer** (menu **⋯**) : un set et ses sons tiennent dans un seul fichier `.soundset`, à ouvrir sur un autre ordinateur (double-clic ou glisser sur la fenêtre). Le fichier contient les titres, les notes et les réglages des tuiles, et les sons avec leurs métadonnées (artiste, commentaires…) ; il ne contient ni le nom d'origine des fichiers, ni la date de lecture des tuiles. Une tuile jamais renommée a pour titre le nom de son fichier : la renommer avant d'exporter si ce nom doit rester privé.
 
 ### Sorties audio et pré-écoute
 

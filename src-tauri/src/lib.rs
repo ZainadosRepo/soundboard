@@ -34,6 +34,8 @@ struct App {
     board: Mutex<Board>,
     osc: OscService,
     midi: Arc<Midi>,
+    /// Held while sound lengths are read.
+    reading: Mutex<()>,
     /// The release the UI offers to install.
     update: Mutex<Option<Update>>,
     handle: AppHandle,
@@ -73,6 +75,8 @@ impl App {
     }
 
     fn read_durations(self: &Arc<Self>, files: Vec<(Uuid, PathBuf)>) {
+        // One at a time: some sounds must be decoded whole, and sets can be browsed quickly.
+        let _reading = self.reading.lock().expect("reading");
         let found: Vec<(Uuid, f64)> = files
             .iter()
             // Unreadable files are reported where they are used (playback, editor).
@@ -82,10 +86,9 @@ impl App {
     }
 
     fn apply_osc(self: &Arc<Self>) {
-        let prefs = self.board.lock().expect("board").prefs.osc.clone();
         let app = self.clone();
         self.osc.apply(
-            &prefs,
+            || self.board.lock().expect("board").prefs.osc.clone(),
             Arc::new(move |command| app.with(|b| b.handle_osc(command))),
         );
     }
@@ -565,6 +568,7 @@ pub fn run() {
                 board: Mutex::new(board),
                 osc: OscService::default(),
                 midi: Arc::new(Midi::default()),
+                reading: Mutex::default(),
                 update: Mutex::default(),
                 handle: handle.clone(),
             });

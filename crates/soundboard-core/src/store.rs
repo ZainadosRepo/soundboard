@@ -14,11 +14,16 @@ use zip::write::SimpleFileOptions;
 
 pub const PACKAGE_EXTENSION: &str = "soundset";
 const SET_FILE: &str = "Set.json";
-const FOLDERS: [&str; 2] = ["Sounds", "Waveforms"];
+const SOUNDS: &str = "Sounds";
+const WAVEFORMS: &str = "Waveforms";
+const FOLDERS: [&str; 2] = [SOUNDS, WAVEFORMS];
+/// A set being imported, renamed to `PACKAGE_EXTENSION` once it is complete.
+const IMPORTING_EXTENSION: &str = "importing";
 /// An imported set larger than this once unpacked is refused rather than filling the disk.
 const MAX_IMPORT_BYTES: u64 = 8 * 1024 * 1024 * 1024;
-/// Limits of an imported set's description, far above any real one: thousands of tiles.
+/// Limits of an imported set's description, far above any real one.
 const MAX_SET_BYTES: u64 = 16 * 1024 * 1024;
+const MAX_IMPORT_TILES: usize = 5_000;
 const MAX_IMPORT_ENTRIES: usize = 20_000;
 
 #[derive(Debug)]
@@ -72,8 +77,9 @@ impl SetStore {
         &self.directory
     }
 
-    /// Every readable set; an unreadable folder (damaged, newer format…) is reported and
-    /// skipped so it can't hide the others. Fails only if the library folder can't be listed.
+    /// Every readable set, for the launch; an unreadable folder (damaged, newer format…) is
+    /// reported and skipped so it can't hide the others. Fails only if the library folder can't
+    /// be listed. What an import cut short left behind is deleted.
     pub fn load_all(&self) -> Result<LibraryContents> {
         let mut contents = LibraryContents {
             sets: vec![],
@@ -84,12 +90,23 @@ impl SetStore {
         }
         for entry in fs::read_dir(&self.directory)? {
             let path = entry?.path();
-            if path.extension().and_then(|e| e.to_str()) != Some(PACKAGE_EXTENSION)
-                || !path.is_dir()
-            {
+            if !path.is_dir() {
                 continue;
             }
-            match read_set(&fs::read(path.join(SET_FILE))?) {
+            match path.extension().and_then(|e| e.to_str()) {
+                Some(PACKAGE_EXTENSION) => {}
+                Some(IMPORTING_EXTENSION) => {
+                    if let Err(e) = fs::remove_dir_all(&path) {
+                        eprintln!("unfinished import {} left behind: {e}", path.display());
+                    }
+                    continue;
+                }
+                _ => continue,
+            }
+            let set = fs::read(path.join(SET_FILE))
+                .map_err(StoreError::from)
+                .and_then(|data| read_set(&data));
+            match set {
                 Ok(set) => contents.sets.push(set),
                 Err(e) => contents
                     .unreadable
@@ -99,14 +116,8 @@ impl SetStore {
         Ok(contents)
     }
 
-    /// Writes `Set.json` through a temporary file, so a crash never leaves half a set.
     pub fn save(&self, set: &SoundSet) -> Result<()> {
-        let folder = self.package_path(set.id);
-        fs::create_dir_all(&folder)?;
-        let tmp = folder.join("Set.json.tmp");
-        fs::write(&tmp, serde_json::to_vec_pretty(set)?)?;
-        fs::rename(tmp, folder.join(SET_FILE))?;
-        Ok(())
+        write_set(&self.package_path(set.id), set)
     }
 
     /// Writes the set (its file, sounds and waveforms) as one `.soundset` zip at `destination`,
@@ -120,14 +131,14 @@ impl SetStore {
             SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored);
         zip.start_file(SET_FILE, SimpleFileOptions::default())?;
         zip.write_all(&serde_json::to_vec_pretty(&set.without_private_details())?)?;
-        let used = file_ids(set);
+        let used = UsedFiles::of(set);
         for name in FOLDERS {
             let Ok(entries) = fs::read_dir(folder.join(name)) else {
                 continue;
             };
             for entry in entries {
                 let path = entry?.path();
-                if path.is_file() && is_used(&file_name(&path), &used) {
+                if path.is_file() && used.contain(name, &file_name(&path)) {
                     zip.start_file(format!("{name}/{}", file_name(&path)), stored)?;
                     io::copy(&mut fs::File::open(&path)?, &mut zip)?;
                 }
@@ -150,17 +161,25 @@ impl SetStore {
         if data.len() as u64 > MAX_SET_BYTES {
             return Err(StoreError(format!("{SET_FILE} est trop volumineux.")));
         }
-        read_set(&data)
+        let set = read_set(&data)?;
+        if set.tiles.len() > MAX_IMPORT_TILES {
+            return Err(StoreError("le set contient trop de tuiles.".into()));
+        }
+        Ok(set)
     }
 
     /// Adds a copy of an exported `.soundset` file to the library, with fresh identifiers so
     /// importing the same file twice gives two independent sets.
     pub fn import_package(&self, source: &Path) -> Result<SoundSet> {
         let set = self.read_package(source)?.with_fresh_identifiers();
+        // Quitting halfway must not leave a set without its description in the library.
         let folder = self.package_path(set.id);
-        let unpacked = unpack(source, &folder, &file_ids(&set));
-        if let Err(e) = unpacked.and_then(|()| self.save(&set)) {
-            let _ = fs::remove_dir_all(&folder);
+        let importing = folder.with_extension(IMPORTING_EXTENSION);
+        let imported = unpack(source, &importing, &UsedFiles::of(&set))
+            .and_then(|()| write_set(&importing, &set))
+            .and_then(|()| Ok(fs::rename(&importing, &folder)?));
+        if let Err(e) = imported {
+            let _ = fs::remove_dir_all(&importing);
             return Err(e);
         }
         Ok(set)
@@ -190,7 +209,7 @@ impl SetStore {
         if sound.exists() {
             fs::remove_file(sound)?;
         }
-        let waveforms = self.package_path(set_id).join("Waveforms");
+        let waveforms = self.package_path(set_id).join(WAVEFORMS);
         if let Ok(entries) = fs::read_dir(waveforms) {
             let prefix = tile.file_id.to_string();
             for entry in entries {
@@ -229,16 +248,14 @@ impl SetStore {
     }
 
     pub fn sound_path(&self, tile: &Tile, set_id: Uuid) -> PathBuf {
-        let name = match tile.extension() {
-            "" => tile.file_id.to_string(),
-            extension => format!("{}.{extension}", tile.file_id),
-        };
-        self.package_path(set_id).join("Sounds").join(name)
+        self.package_path(set_id)
+            .join(SOUNDS)
+            .join(sound_name(tile))
     }
 
     fn waveform_path(&self, tile: &Tile, set_id: Uuid, bins: usize) -> PathBuf {
         self.package_path(set_id)
-            .join("Waveforms")
+            .join(WAVEFORMS)
             .join(format!("{}-{bins}.peaks", tile.file_id))
     }
 
@@ -258,20 +275,54 @@ fn read_set(data: &[u8]) -> Result<SoundSet> {
     Ok(set)
 }
 
-fn file_ids(set: &SoundSet) -> HashSet<String> {
-    set.tiles.iter().map(|t| t.file_id.to_string()).collect()
+/// Writes `Set.json` through a temporary file, so a crash never leaves half a set.
+fn write_set(folder: &Path, set: &SoundSet) -> Result<()> {
+    fs::create_dir_all(folder)?;
+    let tmp = folder.join("Set.json.tmp");
+    fs::write(&tmp, serde_json::to_vec_pretty(set)?)?;
+    fs::rename(tmp, folder.join(SET_FILE))?;
+    Ok(())
 }
 
-/// Whether a file of `Sounds` or `Waveforms` belongs to one of these sounds: its name starts
-/// with their id (`<id>.wav`, `<id>-600.peaks`).
-fn is_used(name: &str, file_ids: &HashSet<String>) -> bool {
-    name.get(..36).is_some_and(|id| file_ids.contains(id))
+fn sound_name(tile: &Tile) -> String {
+    match tile.extension() {
+        "" => tile.file_id.to_string(),
+        extension => format!("{}.{extension}", tile.file_id),
+    }
+}
+
+/// The files a set's tiles use: `Sounds/<id>.wav`, whatever the case as disks ignore it, and
+/// `Waveforms/<id>-600.peaks`.
+struct UsedFiles {
+    sounds: HashSet<String>,
+    ids: HashSet<String>,
+}
+
+impl UsedFiles {
+    fn of(set: &SoundSet) -> UsedFiles {
+        let names = set.tiles.iter().map(|t| sound_name(t).to_ascii_lowercase());
+        UsedFiles {
+            sounds: names.collect(),
+            ids: set.tiles.iter().map(|t| t.file_id.to_string()).collect(),
+        }
+    }
+
+    fn contain(&self, folder: &str, name: &str) -> bool {
+        let name = name.to_ascii_lowercase();
+        if folder == SOUNDS {
+            return self.sounds.contains(&name);
+        }
+        let bins = name.strip_suffix(".peaks").and_then(|n| n.rsplit_once('-'));
+        bins.is_some_and(|(id, bins)| {
+            self.ids.contains(id) && bins.bytes().all(|b| b.is_ascii_digit())
+        })
+    }
 }
 
 /// Extracts the sounds and waveforms the set uses from an archive. Only `Sounds/<file>` and
 /// `Waveforms/<file>` entries are accepted: a path climbing out of the folder could otherwise
 /// write anywhere on the disk.
-fn unpack(source: &Path, folder: &Path, used: &HashSet<String>) -> Result<()> {
+fn unpack(source: &Path, folder: &Path, used: &UsedFiles) -> Result<()> {
     let mut archive = zip::ZipArchive::new(fs::File::open(source)?)?;
     if archive.len() > MAX_IMPORT_ENTRIES {
         return Err(StoreError("le set contient trop de fichiers.".into()));
@@ -295,7 +346,7 @@ fn unpack(source: &Path, folder: &Path, used: &HashSet<String>) -> Result<()> {
         if !safe {
             return Err(unexpected(&name));
         }
-        if !is_used(file, used) {
+        if !used.contain(dir, file) {
             continue;
         }
         let target = folder.join(dir).join(file);
@@ -362,12 +413,27 @@ mod tests {
         let broken = store.directory().join("x.soundset");
         fs::create_dir_all(&broken).unwrap();
         fs::write(broken.join(SET_FILE), b"{").unwrap();
+        fs::create_dir_all(store.directory().join("vide.soundset")).unwrap();
         let mut newer = SoundSet::new("Futur");
         newer.format_version = 99;
         store.save(&newer).unwrap();
         let loaded = store.load_all().unwrap();
         assert_eq!(loaded.sets.len(), 1);
-        assert_eq!(loaded.unreadable.len(), 2);
+        assert_eq!(loaded.unreadable.len(), 3);
+    }
+
+    #[test]
+    fn imports_cut_short_leave_no_set() {
+        let (dir, store) = store();
+        let set = set_with_sound(&store, dir.path());
+        let cut = store.package_path(Uuid::new_v4());
+        let cut = cut.with_extension(IMPORTING_EXTENSION);
+        fs::create_dir_all(cut.join(SOUNDS)).unwrap();
+        fs::write(cut.join(SOUNDS).join("a.wav"), b"half").unwrap();
+        let loaded = store.load_all().unwrap();
+        assert_eq!(loaded.sets, [set]);
+        assert!(loaded.unreadable.is_empty());
+        assert!(!cut.exists(), "its files are not kept forever");
     }
 
     #[test]
@@ -459,6 +525,12 @@ mod tests {
         archive(&file, &set, names);
         let error = store.import_package(&file).unwrap_err();
         assert!(error.0.contains("trop de fichiers"), "{error}");
+
+        let mut set = SoundSet::new("Trop");
+        set.tiles = vec![tile("bip"); MAX_IMPORT_TILES + 1];
+        archive(&file, &serde_json::to_vec(&set).unwrap(), []);
+        let error = store.import_package(&file).unwrap_err();
+        assert!(error.0.contains("trop de tuiles"), "{error}");
         assert!(store.load_all().unwrap().sets.is_empty());
     }
 
@@ -468,13 +540,24 @@ mod tests {
         let file = dir.path().join("extra.soundset");
         let mut set = SoundSet::new("Extra");
         set.tiles.push(tile("bip"));
-        let used = format!("{}.wav", set.tiles[0].file_id);
-        let names = [format!("Sounds/{used}"), "Sounds/autre.wav".into()];
+        let id = set.tiles[0].file_id;
+        let used = format!("{id}.WAV");
+        let names = [
+            format!("Sounds/{used}"),
+            "Sounds/autre.wav".into(),
+            format!("Sounds/{id}.exe"),
+            format!("Waveforms/{id}-600.peaks"),
+            format!("Waveforms/{id}-x.peaks"),
+        ];
         archive(&file, &serde_json::to_vec(&set).unwrap(), names);
         let imported = store.import_package(&file).unwrap();
-        let sounds = fs::read_dir(store.package_path(imported.id).join("Sounds")).unwrap();
-        let names: Vec<String> = sounds.map(|e| file_name(&e.unwrap().path())).collect();
-        assert_eq!(names, [used]);
+        let unpacked = |name| {
+            let files = fs::read_dir(store.package_path(imported.id).join(name)).unwrap();
+            let names = files.map(|e| file_name(&e.unwrap().path()));
+            names.collect::<Vec<String>>()
+        };
+        assert_eq!(unpacked(SOUNDS), [used]);
+        assert_eq!(unpacked(WAVEFORMS), [format!("{id}-600.peaks")]);
     }
 
     #[test]

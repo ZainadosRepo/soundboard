@@ -23,10 +23,12 @@ impl OscService {
         self.status.lock().expect("status").clone()
     }
 
-    /// Restarts reception and output with these settings; waits for the previous reception to
-    /// give its port back.
-    pub fn apply(&self, prefs: &OscPrefs, on_command: OnCommand) {
+    /// Restarts reception and output with the settings `current` gives; waits for the previous
+    /// reception to give its port back.
+    pub fn apply(&self, current: impl FnOnce() -> OscPrefs, on_command: OnCommand) {
         let mut listening = self.listening.lock().expect("listening");
+        // Read once it is our turn: of two changes in a row, the last must win.
+        let prefs = current();
         if let Some((stop, thread)) = listening.take() {
             stop.store(true, Ordering::Relaxed);
             if thread.join().is_err() {
@@ -144,7 +146,7 @@ mod tests {
         for _ in 0..3 {
             let (commands, received) = mpsc::channel();
             service.apply(
-                &prefs,
+                || prefs.clone(),
                 Arc::new(move |command| commands.send(command).unwrap()),
             );
             let status = service.status();
