@@ -231,8 +231,17 @@ pub enum Output {
 pub fn output_names() -> Vec<String> {
     cpal::default_host()
         .output_devices()
-        .map(|devices| devices.filter_map(|d| d.name().ok()).collect())
+        .map(|devices| devices.filter_map(|d| device_name(&d)).collect())
         .unwrap_or_default()
+}
+
+/// The name the system shows and the settings remember. On Windows cpal shortens it to the kind
+/// of output ("Speakers"), the same for every sound card, and keeps the full one
+/// ("Speakers (Realtek Audio)") aside.
+fn device_name(device: &cpal::Device) -> Option<String> {
+    let description = device.description().ok()?;
+    let full = description.extended().first().filter(|_| cfg!(windows));
+    Some(full.map_or(description.name(), String::as_str).to_owned())
 }
 
 /// What the output thread is told: `true` when the output was changed on purpose, `false`
@@ -524,14 +533,14 @@ impl OutputThread {
                 let found = host
                     .output_devices()
                     .map_err(|e| e.to_string())?
-                    .find(|d| d.name().is_ok_and(|n| n == *name));
+                    .find(|d| device_name(d).as_ref() == Some(name));
                 match found {
                     Some(device) => (device, name.clone()),
                     None if self.fallback => {
                         let device = system()?;
                         let status = format!(
                             "« {name} » introuvable : son sur la sortie du système ({})",
-                            device.name().unwrap_or_default()
+                            device_name(&device).unwrap_or_default()
                         );
                         (device, status)
                     }
@@ -544,7 +553,10 @@ impl OutputThread {
             }
             _ => {
                 let device = system()?;
-                let status = format!("Sortie du système ({})", device.name().unwrap_or_default());
+                let status = format!(
+                    "Sortie du système ({})",
+                    device_name(&device).unwrap_or_default()
+                );
                 (device, status)
             }
         };
@@ -561,7 +573,7 @@ fn open_output(
 ) -> Result<(cpal::Stream, u32), String> {
     let supported = device.default_output_config().map_err(|e| e.to_string())?;
     let config: cpal::StreamConfig = supported.config();
-    mixer.lock().expect("mixer").rate = f64::from(config.sample_rate.0);
+    mixer.lock().expect("mixer").rate = f64::from(config.sample_rate);
     let stream = match supported.sample_format() {
         cpal::SampleFormat::F32 => build::<f32>(device, &config, mixer.clone(), lost),
         cpal::SampleFormat::I16 => build::<i16>(device, &config, mixer.clone(), lost),
@@ -570,7 +582,7 @@ fn open_output(
         other => return Err(format!("format de sortie {other} non pris en charge")),
     }?;
     stream.play().map_err(|e| e.to_string())?;
-    Ok((stream, config.sample_rate.0))
+    Ok((stream, config.sample_rate))
 }
 
 fn build<T: SizedSample + FromSample<f32>>(
@@ -593,7 +605,10 @@ fn build<T: SizedSample + FromSample<f32>>(
             },
             move |e| {
                 eprintln!("audio output error: {e}");
-                let _ = lost.send(false);
+                // A late block is only a click: the output is still there.
+                if !matches!(e, cpal::StreamError::BufferUnderrun) {
+                    let _ = lost.send(false);
+                }
             },
             None,
         )

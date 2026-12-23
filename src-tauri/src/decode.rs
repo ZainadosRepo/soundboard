@@ -1,18 +1,18 @@
 //! Reading sound files: lengths, trimmed regions ready for the output device, and mono
 //! samples for waveforms.
 
-use rubato::{FftFixedIn, Resampler};
+use rubato::audioadapter_buffers::direct::InterleavedSlice;
+use rubato::{Fft, FixedSync, Resampler, WindowFunction};
 use std::fs::File;
 use std::ops::RangeInclusive;
 use std::panic::{catch_unwind, AssertUnwindSafe};
 use std::path::Path;
-use symphonia::core::audio::SampleBuffer;
-use symphonia::core::codecs::{DecoderOptions, CODEC_TYPE_NULL};
+use symphonia::core::codecs::audio::{AudioCodecParameters, AudioDecoderOptions};
 use symphonia::core::errors::Error as SymphoniaError;
-use symphonia::core::formats::{FormatOptions, FormatReader};
+use symphonia::core::formats::probe::Hint;
+use symphonia::core::formats::{FormatOptions, FormatReader, Track, TrackType};
 use symphonia::core::io::MediaSourceStream;
 use symphonia::core::meta::MetadataOptions;
-use symphonia::core::probe::Hint;
 
 /// Extensions offered when adding sounds; the decoders cover them all.
 pub const AUDIO_EXTENSIONS: [&str; 12] = [
@@ -45,14 +45,20 @@ fn open(path: &Path) -> Result<Box<dyn FormatReader>, String> {
         hint.with_extension(extension);
     }
     symphonia::default::get_probe()
-        .format(
+        .probe(
             &hint,
             stream,
-            &FormatOptions::default(),
-            &MetadataOptions::default(),
+            FormatOptions::default(),
+            MetadataOptions::default(),
         )
-        .map(|p| p.format)
         .map_err(|_| "format audio non reconnu".to_owned())
+}
+
+fn audio_track(format: &dyn FormatReader) -> Result<(&Track, &AudioCodecParameters), String> {
+    format
+        .first_track_known_codec(TrackType::Audio)
+        .and_then(|track| Some((track, track.codec_params.as_ref()?.audio()?)))
+        .ok_or_else(|| "aucune piste audio".to_owned())
 }
 
 /// Runs a decoder on a file that may be damaged or made to harm: should it crash, only that
@@ -69,15 +75,10 @@ pub fn duration(path: &Path) -> Result<f64, String> {
 
 fn read_duration(path: &Path) -> Result<f64, String> {
     let format = open(path)?;
-    let track = format
-        .tracks()
-        .iter()
-        .find(|t| t.codec_params.codec != CODEC_TYPE_NULL)
-        .ok_or("aucune piste audio")?;
-    if let (Some(frames), Some(rate)) =
-        (track.codec_params.n_frames, track.codec_params.sample_rate)
-    {
-        return Ok(frames as f64 / f64::from(rate));
+    let (track, codec) = audio_track(&*format)?;
+    if let (Some(frames), Some(rate)) = (track.num_frames, codec.sample_rate) {
+        let unheard = u64::from(track.delay.unwrap_or(0)) + u64::from(track.padding.unwrap_or(0));
+        return Ok((frames + unheard) as f64 / f64::from(rate));
     }
     let decoded = decode_up_to(path, MAX_SAMPLES)?;
     Ok(decoded.frames() as f64 / f64::from(decoded.rate))
@@ -96,29 +97,30 @@ pub fn decode(path: &Path) -> Result<Decoded, String> {
 
 fn decode_up_to(path: &Path, max_samples: usize) -> Result<Decoded, String> {
     let mut format = open(path)?;
-    let track = format
-        .tracks()
-        .iter()
-        .find(|t| t.codec_params.codec != CODEC_TYPE_NULL)
-        .ok_or("aucune piste audio")?;
+    let (track, codec) = audio_track(&*format)?;
     let track_id = track.id;
+    // The silence encoders add stays in: the cuts saved in sets are counted with it.
+    let options = AudioDecoderOptions::default().gapless(false);
     let mut decoder = symphonia::default::get_codecs()
-        .make(&track.codec_params, &DecoderOptions::default())
+        .make_audio_decoder(codec, &options)
         .map_err(|_| "codec audio non pris en charge".to_owned())?;
     let mut out = Decoded {
-        rate: track.codec_params.sample_rate.unwrap_or(0),
+        rate: 0,
         channels: vec![],
     };
+    let mut samples: Vec<f32> = vec![];
     loop {
         let packet = match format.next_packet() {
-            Ok(packet) => packet,
+            Ok(Some(packet)) => packet,
+            Ok(None) => break,
+            // A file cut short plays as far as it goes.
             Err(SymphoniaError::IoError(e)) if e.kind() == std::io::ErrorKind::UnexpectedEof => {
                 break
             }
             Err(SymphoniaError::ResetRequired) => break,
             Err(e) => return Err(e.to_string()),
         };
-        if packet.track_id() != track_id {
+        if packet.track_id != track_id {
             continue;
         }
         let buffer = match decoder.decode(&packet) {
@@ -127,21 +129,19 @@ fn decode_up_to(path: &Path, max_samples: usize) -> Result<Decoded, String> {
             Err(SymphoniaError::DecodeError(_)) => continue,
             Err(e) => return Err(e.to_string()),
         };
-        let spec = *buffer.spec();
-        let count = spec.channels.count();
+        let count = buffer.num_planes();
         if count == 0 {
             continue;
         }
         if out.channels.is_empty() {
             out.channels = vec![Vec::new(); count];
-            out.rate = spec.rate;
+            out.rate = buffer.spec().rate();
             if !RATES.contains(&out.rate) {
                 return Err(format!("fréquence de {} Hz non prise en charge", out.rate));
             }
         }
-        let mut samples = SampleBuffer::<f32>::new(buffer.capacity() as u64, spec);
-        samples.copy_interleaved_ref(buffer);
-        append(&mut out.channels, samples.samples(), count);
+        buffer.copy_to_vec_interleaved(&mut samples);
+        append(&mut out.channels, &samples, count);
         let max_frames = MAX_SECONDS * out.rate as usize;
         if out.frames() > max_frames.min(max_samples / out.channels.len()) {
             return Err("le son est trop long (deux heures au plus)".into());
@@ -181,18 +181,11 @@ pub fn region(
     }
     let left = &decoded.channels[0][start..end];
     let right = &decoded.channels.get(1).unwrap_or(&decoded.channels[0])[start..end];
-    let (left, right) = if decoded.rate == rate {
-        (left.to_vec(), right.to_vec())
-    } else {
-        let mut resampled = resample(&[left, right], decoded.rate, rate)?;
-        let right = resampled.pop().expect("two channels");
-        (resampled.pop().expect("two channels"), right)
-    };
-    Ok(left
-        .iter()
-        .zip(&right)
-        .flat_map(|(l, r)| [*l, *r])
-        .collect())
+    let stereo: Vec<f32> = left.iter().zip(right).flat_map(|(l, r)| [*l, *r]).collect();
+    if decoded.rate == rate {
+        return Ok(stereo);
+    }
+    resample(&stereo, decoded.rate, rate)
 }
 
 /// Every channel mixed down to mono, for waveforms.
@@ -204,55 +197,24 @@ pub fn mono(path: &Path) -> Result<Vec<f32>, String> {
         .collect())
 }
 
-fn resample(input: &[&[f32]], from: u32, to: u32) -> Result<Vec<Vec<f32>>, String> {
+/// Converts interleaved stereo from one rate to another, keeping it aligned with the original.
+fn resample(stereo: &[f32], from: u32, to: u32) -> Result<Vec<f32>, String> {
     let error = |e: &dyn std::fmt::Display| format!("conversion de fréquence impossible ({e})");
-    let frames = input[0].len();
-    let mut resampler = FftFixedIn::<f32>::new(from as usize, to as usize, 1024, 2, input.len())
-        .map_err(|e| error(&e))?;
-    let delay = resampler.output_delay();
-    let expected = (frames as f64 * f64::from(to) / f64::from(from)).round() as usize;
-    let mut out: Vec<Vec<f32>> = vec![Vec::with_capacity(expected + delay); input.len()];
-    let append = |out: &mut Vec<Vec<f32>>, chunk: Vec<Vec<f32>>| {
-        for (o, c) in out.iter_mut().zip(chunk) {
-            o.extend(c);
-        }
-    };
-    let mut position = 0;
-    while frames - position >= resampler.input_frames_next() {
-        let next = resampler.input_frames_next();
-        let chunk: Vec<&[f32]> = input
-            .iter()
-            .map(|c| &c[position..position + next])
-            .collect();
-        append(
-            &mut out,
-            resampler.process(&chunk, None).map_err(|e| error(&e))?,
-        );
-        position += next;
-    }
-    if position < frames {
-        let chunk: Vec<&[f32]> = input.iter().map(|c| &c[position..]).collect();
-        append(
-            &mut out,
-            resampler
-                .process_partial(Some(&chunk), None)
-                .map_err(|e| error(&e))?,
-        );
-    }
-    // The resampler holds back `delay` frames: flush them out with silence.
-    while out[0].len() < expected + delay {
-        let flushed = resampler
-            .process_partial::<&[f32]>(None, None)
-            .map_err(|e| error(&e))?;
-        if flushed[0].is_empty() {
-            break;
-        }
-        append(&mut out, flushed);
-    }
-    for channel in &mut out {
-        channel.drain(..delay.min(channel.len()));
-        channel.truncate(expected);
-    }
+    let frames = stereo.len() / 2;
+    let mut resampler = Fft::<f32>::new_custom(
+        from as usize,
+        to as usize,
+        1024,
+        2,
+        2,
+        WindowFunction::BlackmanHarris2,
+        FixedSync::Input,
+    )
+    .map_err(|e| error(&e))?;
+    let input = InterleavedSlice::new(stereo, 2, frames).map_err(|e| error(&e))?;
+    let output = resampler.process_all(&input, frames, None);
+    let mut out = output.map_err(|e| error(&e))?.take_data();
+    out.truncate(2 * (frames as f64 * f64::from(to) / f64::from(from)).round() as usize);
     Ok(out)
 }
 
@@ -265,11 +227,12 @@ pub(crate) mod tests {
         let tone: Vec<f32> = (0..44_100)
             .map(|i| (i as f32 * 440.0 * std::f32::consts::TAU / 44_100.0).sin() * 0.5)
             .collect();
-        let out = resample(&[&tone, &tone], 44_100, 48_000).unwrap();
-        assert_eq!(out[0].len(), 48_000);
-        let peak = out[0][1000..47_000]
-            .iter()
-            .fold(0f32, |m, s| m.max(s.abs()));
+        let stereo: Vec<f32> = tone.iter().flat_map(|s| [*s, 0.0]).collect();
+        let out = resample(&stereo, 44_100, 48_000).unwrap();
+        assert_eq!(out.len(), 2 * 48_000);
+        assert!(out.iter().skip(1).step_by(2).all(|s| *s == 0.0));
+        let left: Vec<f32> = out.iter().step_by(2).copied().collect();
+        let peak = left[1000..47_000].iter().fold(0f32, |m, s| m.max(s.abs()));
         assert!((peak - 0.5).abs() < 0.02, "peak {peak}");
     }
 
