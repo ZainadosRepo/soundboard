@@ -28,11 +28,14 @@ use tauri::{AppHandle, Emitter, Manager, RunEvent, State, WindowEvent};
 use tauri_plugin_deep_link::DeepLinkExt;
 use tauri_plugin_dialog::DialogExt;
 use tauri_plugin_global_shortcut::{GlobalShortcutExt, ShortcutState};
+use tauri_plugin_updater::Update;
 
 struct App {
     board: Mutex<Board>,
     osc: OscService,
     midi: Arc<Midi>,
+    /// The release the UI offers to install.
+    update: Mutex<Option<Update>>,
     handle: AppHandle,
 }
 
@@ -263,8 +266,8 @@ fn transport(app: Cmd, action: String) {
 }
 
 #[tauri::command]
-fn hotkey(app: Cmd, key: String, down: bool, shift: bool) -> bool {
-    app.with(|b| b.hotkey(&key, down, shift))
+fn hotkey(app: Cmd, key: String, down: bool, shift: bool) {
+    app.with(|b| b.hotkey(&key, down, shift));
 }
 
 #[tauri::command]
@@ -481,6 +484,13 @@ fn set_global_shortcut(
     Ok(())
 }
 
+#[tauri::command]
+async fn install_update(app: Cmd<'_>) -> Result<(), String> {
+    update::install(app.inner())
+        .await
+        .map_err(|e| format!("La mise à jour n’a pas pu être installée : {e}"))
+}
+
 // ---------- startup
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
@@ -534,6 +544,7 @@ pub fn run() {
                 board: Mutex::new(board),
                 osc: OscService::default(),
                 midi: Arc::new(Midi::default()),
+                update: Mutex::default(),
                 handle: handle.clone(),
             });
             tauri_app.manage(app.clone());
@@ -620,7 +631,7 @@ pub fn run() {
             if !opened.is_empty() {
                 app.with(|b| b.open(&opened));
             }
-            update::check_in_background(handle);
+            update::check_in_background(app);
             Ok(())
         })
         .on_window_event(|window, event| {
@@ -673,6 +684,7 @@ pub fn run() {
             set_osc,
             set_midi_output,
             set_global_shortcut,
+            install_update,
         ])
         .build(tauri::generate_context!())
         .expect("error while building Soundboard");

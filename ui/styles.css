@@ -38,6 +38,8 @@ body {
 }
 
 body {
+  display: flex;
+  flex-direction: column;
   font-family: system-ui, -apple-system, "Segoe UI", sans-serif;
   font-size: 13px;
   color: var(--text);
@@ -79,6 +81,12 @@ input[type="range"] {
 :focus-visible {
   outline: 2px solid var(--accent);
   outline-offset: 1px;
+}
+
+.screen {
+  position: relative;
+  flex: 1;
+  min-height: 0;
 }
 
 .app {
@@ -606,7 +614,7 @@ input[type="range"] {
 /* ---------- editor */
 
 .editor {
-  position: fixed;
+  position: absolute;
   inset: 0;
   z-index: 20;
   display: flex;
@@ -669,6 +677,30 @@ input[type="range"] {
 .editor-foot .hint {
   flex: 1;
   text-align: right;
+}
+
+/* ---------- notices */
+
+.notice {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 8px 12px;
+  border-top: 1px solid var(--line);
+  background: var(--panel-2);
+}
+
+.notice.error {
+  border-top-color: var(--danger);
+}
+
+.notice p {
+  flex: 1;
+  max-height: 25vh;
+  margin: 0;
+  overflow-y: auto;
+  white-space: pre-line;
+  user-select: text;
 }
 
 /* ---------- menus, popovers, dialogs */

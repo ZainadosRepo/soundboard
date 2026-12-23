@@ -168,7 +168,7 @@ impl Reader<'_> {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum SetReference {
     /// Position in the sidebar, from 0.
     Index(usize),

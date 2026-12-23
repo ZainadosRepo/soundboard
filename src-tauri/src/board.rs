@@ -7,9 +7,10 @@ use crate::decode;
 use crate::prefs::{Prefs, PreviewPrefs};
 use serde::Serialize;
 use soundboard_core::gain::MasterVolume;
+use soundboard_core::hotkey;
 use soundboard_core::library::SoundLibrary;
 use soundboard_core::midi::{MidiLights, MidiMessage, MidiNote};
-use soundboard_core::model::{DisplayMode, PlaybackMode, SoundSet, Tile, TileColor};
+use soundboard_core::model::{DisplayMode, GridPosition, PlaybackMode, SoundSet, Tile, TileColor};
 use soundboard_core::osc::{OscCommand, OscMessage, SetReference, TileAction};
 use soundboard_core::playback::{
     PlaybackCommand, PlaybackCoordinator, TriggerModifier, VoiceState,
@@ -33,10 +34,21 @@ pub enum Effect {
     ReadDurations(Vec<(Uuid, PathBuf)>),
 }
 
+/// What a tile was pressed with, other than the mouse: its release looks the tile up again.
+#[derive(PartialEq, Eq, Hash)]
+enum Trigger {
+    Key(String),
+    Note(MidiNote),
+    Osc(SetReference, GridPosition),
+}
+
 pub struct Board {
     library: SoundLibrary,
     store: Option<SetStore>,
     coordinator: PlaybackCoordinator,
+    /// Tiles by the trigger still down: showing another set before the release must not leave
+    /// a Hold to Play tile playing.
+    held: HashMap<Trigger, Uuid>,
     engine: Engine,
     /// Pre-listening output; plays the preview while `prefs.preview` is on.
     cue: Engine,
@@ -49,6 +61,8 @@ pub struct Board {
     pending_saves: HashMap<Uuid, SoundSet>,
     pub dirty_since: Option<Instant>,
     error: Option<String>,
+    /// Version of a newer release, once found.
+    pub available_update: Option<String>,
     midi_learning: Option<Uuid>,
     pub midi_sources: usize,
     midi_lights: MidiLights,
@@ -95,6 +109,7 @@ impl Board {
             library,
             store,
             coordinator: PlaybackCoordinator::default(),
+            held: HashMap::new(),
             engine,
             cue,
             prefs,
@@ -103,6 +118,7 @@ impl Board {
             pending_saves: HashMap::new(),
             dirty_since: None,
             error,
+            available_update: None,
             midi_learning: None,
             midi_sources: 0,
             midi_lights: MidiLights::default(),
@@ -442,6 +458,18 @@ impl Board {
         self.perform(commands);
     }
 
+    fn press_with(&mut self, trigger: Trigger, id: Uuid, modifier: TriggerModifier, velocity: f32) {
+        self.held.insert(trigger, id);
+        self.press(id, modifier, velocity);
+    }
+
+    /// Releases the tile `trigger` pressed; `shown` is the one it would press now.
+    fn release_with(&mut self, trigger: Trigger, shown: Option<Uuid>) {
+        if let Some(id) = self.held.remove(&trigger).or(shown) {
+            self.release(id);
+        }
+    }
+
     /// Plays (or stops) the selected tile of the shown set, e.g. the one Cue next moved to.
     pub fn play_selection(&mut self) {
         let Some(id) = self.selected_tile else {
@@ -467,22 +495,23 @@ impl Board {
         self.perform(commands);
     }
 
-    /// Plays the shown set's tile for `key`; false when no tile uses that key.
-    pub fn hotkey(&mut self, key: &str, down: bool, shift: bool) -> bool {
-        let Some(id) = self.shown_set().tile_for_hotkey(key).map(|t| t.id) else {
-            return false;
+    /// Plays the shown set's tile for `key`, or releases the tile that key played.
+    pub fn hotkey(&mut self, key: &str, down: bool, shift: bool) {
+        let Some(key) = hotkey::normalized(key) else {
+            return;
         };
-        if down {
+        let id = self.shown_set().tile_for_hotkey(&key).map(|t| t.id);
+        let trigger = Trigger::Key(key);
+        if !down {
+            self.release_with(trigger, id);
+        } else if let Some(id) = id {
             let modifier = if shift {
                 TriggerModifier::Pause
             } else {
                 TriggerModifier::None
             };
-            self.press(id, modifier, 1.0);
-        } else {
-            self.release(id);
+            self.press_with(trigger, id, modifier, 1.0);
         }
-        true
     }
 
     /// The engine reports that a voice ended on its own.
@@ -874,12 +903,12 @@ impl Board {
     pub fn handle_osc(&mut self, command: OscCommand) {
         match command {
             OscCommand::Tile {
-                set,
+                set: reference,
                 position,
                 action,
                 pressed,
             } => {
-                let set = match set {
+                let set = match reference {
                     SetReference::Selected => Some(self.shown_set()),
                     SetReference::Index(i) => self
                         .library
@@ -887,9 +916,8 @@ impl Board {
                         .get(i)
                         .map(|s| self.library.shown_set(s, GRID_COLUMNS)),
                 };
-                if let Some(tile) = set.and_then(|s| s.tile_at(position).cloned()) {
-                    self.tile_action(&tile, action, pressed);
-                }
+                let tile = set.and_then(|s| s.tile_at(position).map(|t| t.id));
+                self.tile_action(Trigger::Osc(reference, position), tile, action, pressed);
             }
             OscCommand::MasterToggleAb => self.edit_master(MasterVolume::toggle_ab),
             OscCommand::MasterSelectVolumeA => self.edit_master(|m| m.uses_volume_b = false),
@@ -903,23 +931,36 @@ impl Board {
         }
     }
 
-    fn tile_action(&mut self, tile: &Tile, action: TileAction, pressed: bool) {
+    fn tile_action(
+        &mut self,
+        trigger: Trigger,
+        tile: Option<Uuid>,
+        action: TileAction,
+        pressed: bool,
+    ) {
+        if !pressed {
+            if action == TileAction::Play {
+                self.release_with(trigger, tile);
+            }
+            return;
+        }
+        let Some(id) = tile else {
+            return;
+        };
         match action {
-            TileAction::Play if pressed => self.press(tile.id, TriggerModifier::None, 1.0),
-            TileAction::Play => self.release(tile.id),
-            _ if !pressed => {}
+            TileAction::Play => self.press_with(trigger, id, TriggerModifier::None, 1.0),
             // Fades a playing tile out; an idle tile has nothing to fade.
             TileAction::Fade => {
-                if self.coordinator.state(tile.id).is_some() {
-                    self.press(tile.id, TriggerModifier::Fade, 1.0);
+                if self.coordinator.state(id).is_some() {
+                    self.press(id, TriggerModifier::Fade, 1.0);
                 }
             }
-            TileAction::Loop => self.edit_tile(tile.id, |t| t.player.loops = !t.player.loops),
-            TileAction::Mute => self.edit_tile(tile.id, |t| t.player.muted = !t.player.muted),
-            TileAction::Solo => self.edit_tile(tile.id, |t| t.solo = !t.solo),
-            TileAction::ToggleAb => self.edit_tile(tile.id, |t| {
-                t.player.uses_volume_b = !t.player.uses_volume_b
-            }),
+            TileAction::Loop => self.edit_tile(id, |t| t.player.loops = !t.player.loops),
+            TileAction::Mute => self.edit_tile(id, |t| t.player.muted = !t.player.muted),
+            TileAction::Solo => self.edit_tile(id, |t| t.solo = !t.solo),
+            TileAction::ToggleAb => {
+                self.edit_tile(id, |t| t.player.uses_volume_b = !t.player.uses_volume_b)
+            }
         }
     }
 
@@ -974,7 +1015,8 @@ impl Board {
                     return self.set_midi(learning, Some(note));
                 }
                 if let Some(id) = self.shown_set().tile_for_midi(note).map(|t| t.id) {
-                    self.press(
+                    self.press_with(
+                        Trigger::Note(note),
                         id,
                         TriggerModifier::None,
                         MidiMessage::gain_for_velocity(velocity),
@@ -982,9 +1024,8 @@ impl Board {
                 }
             }
             MidiMessage::NoteOff(note) => {
-                if let Some(id) = self.shown_set().tile_for_midi(note).map(|t| t.id) {
-                    self.release(id);
-                }
+                let id = self.shown_set().tile_for_midi(note).map(|t| t.id);
+                self.release_with(Trigger::Note(note), id);
             }
         }
     }
@@ -1152,8 +1193,10 @@ impl Board {
             midi_learning: self.midi_learning,
             midi_sources: self.midi_sources,
             previewing: self.preview.is_some(),
+            sounding: !self.coordinator.states().is_empty(),
             pre_listening: self.prefs.preview.enabled,
             error: self.error.clone(),
+            available_update: self.available_update.clone(),
             can_delete_set: self.library.sets().len() > 1,
         }
     }
@@ -1175,9 +1218,12 @@ pub struct Snapshot {
     midi_learning: Option<Uuid>,
     midi_sources: usize,
     previewing: bool,
+    /// A tile plays or is paused, in any set.
+    sounding: bool,
     /// Pre-listening output on: tiles offer « Pré-écouter ».
     pre_listening: bool,
     error: Option<String>,
+    available_update: Option<String>,
     can_delete_set: bool,
 }
 
@@ -1226,6 +1272,66 @@ mod tests {
         prefs.master.muted = master_muted;
         let board = Board::new(Ok(SetStore::new(dir.join("Sets"))), prefs, engine, cue);
         (board, events)
+    }
+
+    /// A board whose engines play nowhere, for rules that need no sound card.
+    fn silent_board(dir: &Path) -> Board {
+        let (engine, _) = Engine::start(Output::Off, false);
+        let (cue, _) = Engine::start(Output::Off, false);
+        let (prefs, _) = Prefs::load(dir.join("settings.json"));
+        Board::new(Ok(SetStore::new(dir.join("Sets"))), prefs, engine, cue)
+    }
+
+    /// Adds a Hold to Play tile to the shown set and returns its id.
+    fn add_hold_tile(board: &mut Board, dir: &Path) -> Uuid {
+        let path = dir.join("tenu.wav");
+        decode::tests::write_wav(&path, 1.0, 44_100, 1);
+        board.add_files(&[path]);
+        let id = board.sound_set().tiles.last().unwrap().id;
+        board.edit_tile(id, |t| t.hold_to_play = true);
+        id
+    }
+
+    #[test]
+    fn held_tiles_stop_on_release_after_another_set_is_shown() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut board = silent_board(dir.path());
+        let id = add_hold_tile(&mut board, dir.path());
+        let first = board.sound_set().id;
+        let note = MidiNote {
+            channel: 1,
+            note: 60,
+        };
+        board.set_hotkey(id, Some("a"));
+        board.set_midi(id, Some(note));
+        let osc = |pressed| OscCommand::Tile {
+            set: SetReference::Selected,
+            position: GridPosition::new(0, 0),
+            action: TileAction::Play,
+            pressed,
+        };
+
+        board.hotkey("a", true, false);
+        assert_eq!(board.coordinator.state(id), Some(VoiceState::Playing));
+        board.add_set();
+        board.hotkey("a", false, false);
+        assert_eq!(board.coordinator.state(id), None, "key released");
+
+        board.select_set(first);
+        board.handle_midi(MidiMessage::NoteOn(note, 100));
+        assert_eq!(board.coordinator.state(id), Some(VoiceState::Playing));
+        board.select_next_set();
+        board.select_previous_set();
+        board.add_set();
+        board.handle_midi(MidiMessage::NoteOff(note));
+        assert_eq!(board.coordinator.state(id), None, "note released");
+
+        board.select_set(first);
+        board.handle_osc(osc(true));
+        assert_eq!(board.coordinator.state(id), Some(VoiceState::Playing));
+        board.add_set();
+        board.handle_osc(osc(false));
+        assert_eq!(board.coordinator.state(id), None, "OSC button released");
     }
 
     fn next_event(events: &Receiver<EngineEvent>) -> EngineEvent {

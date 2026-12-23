@@ -27,7 +27,7 @@ Dernière version : **[Releases › Latest](https://github.com/ZainadosRepo/soun
 
 ### Mettre à jour
 
-Au lancement, l'appli regarde sur GitHub si une version plus récente est publiée et propose de l'installer : **Installer** la télécharge, vérifie sa signature et redémarre l'appli ; **Plus tard** la reproposera au prochain lancement. Hors ligne, rien ne s'affiche. Les sets, les sons et les réglages sont conservés.
+Au lancement, l'appli regarde sur GitHub si une version plus récente est publiée et la propose dans un bandeau en bas de la fenêtre, sans bloquer la lecture : **Installer et redémarrer** la télécharge, vérifie sa signature et redémarre l'appli ; **Plus tard** la reproposera au prochain lancement. Hors ligne, rien ne s'affiche. Les sets, les sons et les réglages sont conservés.
 
 Jusqu'à la version 0.2.0 incluse, l'appli ne fait pas cette vérification : télécharger la nouvelle version et l'installer par-dessus l'ancienne.
 
@@ -65,11 +65,11 @@ Dans l'inspecteur : titre, emoji, couleur, notes, touche du clavier (une lettre 
 
 - **Boucle** : le son repart au début ; son fondu d'entrée ne joue qu'au premier passage.
 - **Solo** : lancer la tuile arrête tout ce qui joue (en fondu avec Ctrl + clic).
-- **Maintenir pour jouer** : le son joue tant que la tuile, la touche ou le pad est enfoncé.
+- **Maintenir pour jouer** : le son joue tant que la tuile, la touche ou le pad est enfoncé. Il s'arrête aussi si la fenêtre perd le focus pendant l'appui sur la touche.
 - **Volumes A et B** : deux niveaux par tuile ; on bascule de l'un à l'autre en douceur.
 - **Découpe et fondus** : glisser les barres pour découper, les points jaunes pour les fondus. Le fichier son n'est jamais modifié.
 
-L'éditeur de forme d'onde (**Ouvrir l'éditeur complet…**) ajoute le zoom (Ctrl + molette), la sélection à la souris, l'écoute de la sélection (Ctrl + Entrée), l'avance et le recul de 5 s (← →, Maj pour 1 s), Recadrer, Fondu d'entrée et de sortie sur la sélection, Revenir à l'original, et l'annulation (Ctrl + Z, Ctrl + Maj + Z).
+L'éditeur de forme d'onde (**Ouvrir l'éditeur complet…**) ajoute le zoom (Ctrl + molette), la sélection à la souris, l'écoute de la sélection (Ctrl + Entrée), l'avance et le recul de 5 s (← →, Maj pour 1 s), Recadrer, Fondu d'entrée et de sortie sur la sélection, Revenir à l'original, et l'annulation (Ctrl + Z, Ctrl + Maj + Z). Espace et - y agissent toujours sur toutes les tuiles ; Échap arrête tout ce qui joue, et ferme l'éditeur quand plus rien ne joue.
 
 ### Sets
 

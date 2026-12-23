@@ -1,4 +1,5 @@
 import { TrimEditor, Viewport, columns, range, seconds, playLength, triggerModifier, accelerator } from "./editing.js";
+import { HeldKeys, tileKey } from "./keys.js";
 
 const { invoke } = window.__TAURI__.core;
 const { listen } = window.__TAURI__.event;
@@ -31,7 +32,10 @@ let holding = 0;
 let renderPending = false;
 let editor = null;
 let renamingSet = null;
-let errorShown = null;
+let commandError = null;
+let updateLater = false;
+let installing = false;
+const heldKeys = new HeldKeys();
 const waveforms = new Map();
 
 // ---------- helpers
@@ -55,9 +59,14 @@ async function call(command, args) {
   try {
     return await invoke(command, args);
   } catch (error) {
-    alertDialog("Un problème est survenu", String(error));
+    reportError(String(error));
     return undefined;
   }
+}
+
+function reportError(message) {
+  commandError = message;
+  renderNotices();
 }
 
 const isTyping = (target) => target instanceof HTMLElement && (target.matches("input:not([type=range]):not([type=checkbox]), textarea, select") || target.isContentEditable);
@@ -167,10 +176,6 @@ function openDialog(body, buttons) {
   });
 }
 
-function alertDialog(title, message) {
-  return openDialog([el("h2", null, title), el("p", null, message)], [{ label: "OK", primary: true, value: true }]);
-}
-
 async function confirmDialog(title, message, action) {
   const ok = await openDialog([el("h2", null, title), el("p", null, message)], [
     { label: "Annuler", value: false },
@@ -183,6 +188,7 @@ async function confirmDialog(title, message, action) {
 
 function render() {
   if (!state) return;
+  renderNotices();
   if (holding) {
     renderPending = true;
     return;
@@ -192,16 +198,37 @@ function render() {
   renderBoard();
   renderInspector();
   if (editor) renderEditor();
-  showErrorIfNew();
 }
 
-function showErrorIfNew() {
-  if (!state.error || state.error === errorShown || $("dialog").open) return;
-  errorShown = state.error;
-  alertDialog("Un problème est survenu", state.error).then(() => {
-    errorShown = null;
-    call("dismiss_error");
-  });
+/// Errors and the update offer, below the board: a dialog would take the keys away from a
+/// running show.
+function renderNotices() {
+  const notices = [];
+  const error = (message, dismiss) => {
+    const notice = el("div", "notice error");
+    notice.setAttribute("role", "alert");
+    notice.append(el("p", null, message), button("Fermer", "btn", dismiss));
+    notices.push(notice);
+  };
+  if (commandError) error(commandError, () => ((commandError = null), renderNotices()));
+  if (state?.error) error(state.error, () => call("dismiss_error"));
+  if (state?.availableUpdate && !updateLater) {
+    const notice = el("div", "notice");
+    const install = button(installing ? "Téléchargement…" : "Installer et redémarrer", "btn", installUpdate);
+    const later = button("Plus tard", "btn", () => ((updateLater = true), renderNotices()));
+    install.disabled = later.disabled = installing;
+    notice.append(el("p", null, `Soundboard ${state.availableUpdate} est disponible.`), later, install);
+    notices.push(notice);
+  }
+  $("notices").replaceChildren(...notices);
+}
+
+async function installUpdate() {
+  installing = true;
+  renderNotices();
+  await call("install_update");
+  installing = false;
+  renderNotices();
 }
 
 function renderSidebar() {
@@ -793,7 +820,7 @@ async function openEditor(id) {
   const tile = tileById(id);
   if (!tile) return;
   if (tile.duration == null) {
-    alertDialog("Éditeur indisponible", "La durée du son n’est pas encore connue, ou le fichier est illisible.");
+    reportError("Éditeur indisponible : la durée du son n’est pas encore connue, ou le fichier est illisible.");
     return;
   }
   closeMenus();
@@ -803,7 +830,7 @@ async function openEditor(id) {
   try {
     editor.peaks = await waveform(tile, true);
   } catch (error) {
-    alertDialog("Forme d’onde indisponible", String(error));
+    reportError(`Forme d’onde indisponible : ${error}`);
   }
   redrawEditor();
 }
@@ -858,6 +885,7 @@ function renderEditor() {
 
 function buildEditor(root) {
   const head = el("div", "editor-head");
+  const tools = el("div", "editor-head");
   const v = () => editor.view.viewport;
   const t = () => editorTile();
   const sel = () => editor.view.selection;
@@ -874,8 +902,11 @@ function buildEditor(root) {
   const play = tool("▶ Écouter", `Écoute la sélection, ou le son découpé sans sélection (${MOD} + Entrée)`, () => togglePreview());
   play.dataset.play = "1";
   head.append(
-    button("✕", "icon-btn", closeEditor, "Fermer (Échap)"),
+    button("✕", "icon-btn", closeEditor, "Fermer (Échap quand rien ne joue)"),
     el("h2"),
+    button("⏹", "icon-btn", () => call("transport", { action: "stopAll" }), "Tout arrêter (Échap)"),
+  );
+  tools.append(
     tool("−", `Zoom arrière (${MOD} + -)`, () => v().zoomOut()),
     tool("+", `Zoom avant (${MOD} + +)`, () => v().zoomIn()),
     tool("Ajuster", `Tout le son (${MOD} + Alt + -)`, () => v().zoomToFit()),
@@ -900,7 +931,7 @@ function buildEditor(root) {
   overview.append(overviewCanvas);
   const foot = el("div", "editor-foot");
   foot.dataset.foot = "1";
-  root.replaceChildren(head, main, overview, foot);
+  root.replaceChildren(head, tools, main, overview, foot);
 
   handleDrags(canvas, t, editor.view, redrawEditor, (draft, name, previous) => applyEdit(draft, name, previous), (down) => selectOrJump(canvas, down));
   canvas.addEventListener("wheel", (e) => {
@@ -1438,17 +1469,18 @@ function onKeyDown(e) {
   // Tile keys: one letter or digit, without Ctrl/⌘/Alt; Shift pauses.
   if (mod || e.altKey || e.ctrlKey || e.metaKey || e.repeat || e.key.length !== 1) return;
   e.preventDefault();
-  invoke("hotkey", { key: tileKey(e), down: true, shift: e.shiftKey });
+  call("hotkey", { key: heldKeys.press(e), down: true, shift: e.shiftKey });
 }
 
 function onKeyUp(e) {
-  if ($("dialog").open || isTyping(e.target) || e.ctrlKey || e.metaKey || e.altKey || e.key.length !== 1) return;
-  invoke("hotkey", { key: tileKey(e), down: false, shift: e.shiftKey });
+  const key = heldKeys.release(e);
+  if (key) call("hotkey", { key, down: false, shift: false });
+  // macOS sends no release for keys let go while ⌘ is down.
+  if (MAC && e.key === "Meta") releaseKeys();
 }
 
-/// The top-row digits by position, so they work on layouts where they need Shift (AZERTY).
-function tileKey(e) {
-  return /^Digit\d$/.test(e.code) ? e.code.slice(5) : e.key;
+function releaseKeys() {
+  for (const key of heldKeys.releaseAll()) call("hotkey", { key, down: false, shift: false });
 }
 
 /// Keys of the open editor; true when handled.
@@ -1459,7 +1491,7 @@ function editorKey(e, mod) {
   const logic = new TrimEditor(tile.duration);
   const sel = editor.view.selection;
   const actions = [
-    [e.key === "Escape", closeEditor],
+    [e.key === "Escape", () => (state.sounding ? call("transport", { action: "stopAll" }) : closeEditor())],
     [mod && e.key === "Enter", togglePreview],
     [mod && e.altKey && e.key === "-", () => v.zoomToFit()],
     [mod && e.altKey && (e.key === "=" || e.key === "+"), () => sel && v.zoomTo(sel)],
@@ -1474,7 +1506,8 @@ function editorKey(e, mod) {
     [!mod && e.key === "ArrowRight", () => call("scan", { id: editor.id, seconds: e.shiftKey ? FINE_SCAN_STEP : SCAN_STEP })],
   ];
   const hit = actions.find(([when]) => when);
-  if (!hit) return isTyping(e.target) ? false : e.key.length === 1 && !mod;
+  // Tile keys are off in the editor, but not Pause All and Fade Out All.
+  if (!hit) return isTyping(e.target) ? false : e.key.length === 1 && !mod && e.key !== " " && e.key !== "-";
   hit[1]();
   if (editor) renderEditor();
   return true;
@@ -1511,7 +1544,10 @@ window.addEventListener("keyup", onKeyUp);
 window.addEventListener("pointerdown", (e) => {
   if (!e.target.closest("#menu, #popover")) closeMenus();
 });
-window.addEventListener("blur", closeMenus);
+window.addEventListener("blur", () => {
+  closeMenus();
+  releaseKeys();
+});
 window.addEventListener("resize", () => editor && redrawEditor());
 document.addEventListener("contextmenu", (e) => {
   if (!isTyping(e.target)) e.preventDefault();
