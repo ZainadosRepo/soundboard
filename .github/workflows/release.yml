@@ -19,7 +19,9 @@ jobs:
           - os: windows-latest
             args: --bundles nsis
             targets: ""
-          - os: macos-latest
+          # Intel, because the Apple Silicon runners (macos-latest) can stay out of capacity for hours.
+          # The bundle is universal either way.
+          - os: macos-26-intel
             # `app` too: the updater installs the .app.tar.gz, which a dmg-only build drops.
             args: --target universal-apple-darwin --bundles app,dmg
             targets: aarch64-apple-darwin,x86_64-apple-darwin
