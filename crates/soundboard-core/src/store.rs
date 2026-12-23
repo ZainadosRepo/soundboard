@@ -14,6 +14,8 @@ use zip::write::SimpleFileOptions;
 
 pub const PACKAGE_EXTENSION: &str = "soundset";
 const SET_FILE: &str = "Set.json";
+/// `Set.json` of a deleted set, whose folder stays until the deletion can't be undone anymore.
+const DELETED_FILE: &str = "Deleted.json";
 const SOUNDS: &str = "Sounds";
 const WAVEFORMS: &str = "Waveforms";
 const FOLDERS: [&str; 2] = [SOUNDS, WAVEFORMS];
@@ -79,7 +81,7 @@ impl SetStore {
 
     /// Every readable set, for the launch; an unreadable folder (damaged, newer format…) is
     /// reported and skipped so it can't hide the others. Fails only if the library folder can't
-    /// be listed. What an import cut short left behind is deleted.
+    /// be listed. What an import or a deletion cut short left behind is deleted.
     pub fn load_all(&self) -> Result<LibraryContents> {
         let mut contents = LibraryContents {
             sets: vec![],
@@ -93,15 +95,18 @@ impl SetStore {
             if !path.is_dir() {
                 continue;
             }
-            match path.extension().and_then(|e| e.to_str()) {
-                Some(PACKAGE_EXTENSION) => {}
-                Some(IMPORTING_EXTENSION) => {
-                    if let Err(e) = fs::remove_dir_all(&path) {
-                        eprintln!("unfinished import {} left behind: {e}", path.display());
-                    }
-                    continue;
+            let left_behind = match path.extension().and_then(|e| e.to_str()) {
+                Some(PACKAGE_EXTENSION) => {
+                    path.join(DELETED_FILE).exists() && !path.join(SET_FILE).exists()
                 }
+                Some(IMPORTING_EXTENSION) => true,
                 _ => continue,
+            };
+            if left_behind {
+                if let Err(e) = fs::remove_dir_all(&path) {
+                    eprintln!("{} left behind: {e}", path.display());
+                }
+                continue;
             }
             let set = fs::read(path.join(SET_FILE))
                 .map_err(StoreError::from)
@@ -183,6 +188,26 @@ impl SetStore {
             return Err(e);
         }
         Ok(set)
+    }
+
+    /// Takes the set out of the library but keeps its files, for `restore`. Only its file is
+    /// renamed: Windows refuses to rename a folder while one of its sounds is being read.
+    pub fn set_aside(&self, set_id: Uuid) -> Result<()> {
+        self.rename_file(set_id, SET_FILE, DELETED_FILE)
+    }
+
+    /// Puts back a set taken out by `set_aside`.
+    pub fn restore(&self, set_id: Uuid) -> Result<()> {
+        self.rename_file(set_id, DELETED_FILE, SET_FILE)
+    }
+
+    /// A set deleted before it was ever saved has no file yet.
+    fn rename_file(&self, set_id: Uuid, from: &str, to: &str) -> Result<()> {
+        let folder = self.package_path(set_id);
+        if folder.join(from).exists() {
+            fs::rename(folder.join(from), folder.join(to))?;
+        }
+        Ok(())
     }
 
     /// Deletes the set's folder, including its copied sounds.
@@ -404,6 +429,23 @@ mod tests {
         let loaded = store.load_all().unwrap();
         assert_eq!(loaded.sets, [set]);
         assert!(loaded.unreadable.is_empty());
+    }
+
+    #[test]
+    fn a_deleted_set_can_be_put_back_until_the_next_launch() {
+        let (dir, store) = store();
+        let set = set_with_sound(&store, dir.path());
+        store.set_aside(set.id).unwrap();
+        store.restore(set.id).unwrap();
+        assert_eq!(store.load_all().unwrap().sets, std::slice::from_ref(&set));
+        assert!(store.sound_path(&set.tiles[0], set.id).exists());
+
+        store.set_aside(set.id).unwrap();
+        let loaded = store.load_all().unwrap();
+        assert!(loaded.sets.is_empty() && loaded.unreadable.is_empty());
+        assert!(!store.package_path(set.id).exists());
+        store.set_aside(set.id).unwrap();
+        store.restore(set.id).unwrap();
     }
 
     #[test]

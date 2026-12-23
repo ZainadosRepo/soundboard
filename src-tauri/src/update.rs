@@ -38,7 +38,7 @@ pub async fn install(app: &Shared) -> Result<()> {
     };
     let package = update.download(|_, _| {}, || {}).await?;
     // Windows hands over to the installer and exits inside `install`: nothing is saved after it.
-    app.with(Board::flush_saves);
+    app.with(Board::close);
     // Signature checked against `pubkey` before anything runs. macOS swaps the .app and needs
     // the restart.
     update.install(package)?;

@@ -143,6 +143,16 @@ fn dismiss_error(app: Cmd) {
 }
 
 #[tauri::command]
+fn undo_delete(app: Cmd) {
+    app.with(Board::undo_delete);
+}
+
+#[tauri::command]
+fn dismiss_undo(app: Cmd) {
+    app.with(Board::forget_deleted);
+}
+
+#[tauri::command]
 fn select_set(app: Cmd, id: Uuid) {
     app.with(|b| b.select_set(id));
 }
@@ -675,6 +685,8 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             snapshot,
             dismiss_error,
+            undo_delete,
+            dismiss_undo,
             select_set,
             step_set,
             add_set,
@@ -729,7 +741,7 @@ pub fn run() {
             .board
             .lock()
             .expect("board")
-            .flush_saves(),
+            .close(),
         #[cfg(target_os = "macos")]
         RunEvent::Opened { urls } => {
             let files: Vec<String> = urls

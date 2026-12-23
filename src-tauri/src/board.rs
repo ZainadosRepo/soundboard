@@ -16,7 +16,7 @@ use soundboard_core::playback::{
     PlaybackCommand, PlaybackCoordinator, TriggerModifier, VoiceState,
 };
 use soundboard_core::smart::SmartRules;
-use soundboard_core::store::{SetStore, PACKAGE_EXTENSION};
+use soundboard_core::store::{self, SetStore, PACKAGE_EXTENSION};
 use soundboard_core::text::same_name;
 use soundboard_core::url_command::{LinkTileAction, UrlCommand};
 use soundboard_core::Uuid;
@@ -45,6 +45,21 @@ enum Trigger {
     Osc(SetReference, GridPosition),
 }
 
+/// The last deletion. Its files stay on disk while it can be undone.
+enum Deleted {
+    Tile { tile: Tile, set_id: Uuid },
+    Set(SoundSet),
+}
+
+impl Deleted {
+    fn message(&self) -> String {
+        match self {
+            Deleted::Tile { tile, .. } => format!("Tuile « {} » supprimée", tile.title),
+            Deleted::Set(set) => format!("Set « {} » supprimé", set.title),
+        }
+    }
+}
+
 pub struct Board {
     library: SoundLibrary,
     store: Option<SetStore>,
@@ -57,6 +72,7 @@ pub struct Board {
     cue: Engine,
     pub prefs: Prefs,
     selected_tile: Option<Uuid>,
+    deleted: Option<Deleted>,
     /// Sound lengths by file id.
     durations: HashMap<Uuid, f64>,
     /// Sounds whose length was asked for: an unreadable one is not read again and again.
@@ -124,6 +140,7 @@ impl Board {
             cue,
             prefs,
             selected_tile: None,
+            deleted: None,
             durations: HashMap::new(),
             durations_asked: HashSet::new(),
             pending_saves: HashMap::new(),
@@ -227,8 +244,8 @@ impl Board {
         if self.library.sets().len() < 2 {
             return;
         }
-        // Sounds of a deleted set must not keep playing from files that are gone; going through
-        // perform() also turns their pads and OSC buttons off.
+        self.forget_deleted();
+        // Going through perform() also turns the pads and OSC buttons of its tiles off.
         for tile in &set.tiles {
             let commands = self.coordinator.stop(tile.id, None);
             self.perform(commands);
@@ -239,13 +256,81 @@ impl Board {
         // A pending save, or one being written, would put the deleted set back.
         self.pending_saves.remove(&id);
         self.selection_changed();
-        let deleted = {
-            let _writing = self.disk.lock().expect("disk");
-            self.store.as_ref().map(|s| s.delete(id))
-        };
-        if let Some(Err(e)) = deleted {
+        if let Err(e) = self.with_store(|s| s.set_aside(id)) {
             self.fail(format!("Impossible de supprimer « {} » : {e}", set.title));
         }
+        self.deleted = Some(Deleted::Set(set));
+    }
+
+    /// Runs `action` while no set is being written; without a library there is nothing to do.
+    fn with_store(&self, action: impl FnOnce(&SetStore) -> store::Result<()>) -> store::Result<()> {
+        let _writing = self.disk.lock().expect("disk");
+        self.store.as_ref().map_or(Ok(()), action)
+    }
+
+    /// Puts back the last deleted tile or set, and shows it.
+    pub fn undo_delete(&mut self) {
+        match self.deleted.take() {
+            Some(Deleted::Tile { mut tile, set_id }) => {
+                let Some(mut set) = self.library.set(set_id).cloned() else {
+                    return;
+                };
+                if set.tile_at(tile.grid_position).is_some() {
+                    tile.grid_position = set.next_free_grid_position(GRID_COLUMNS);
+                }
+                // Its key and note may have been given to another tile since.
+                if tile
+                    .hotkey
+                    .as_deref()
+                    .is_some_and(|k| set.tile_for_hotkey(k).is_some())
+                {
+                    tile.hotkey = None;
+                }
+                if tile
+                    .midi_trigger
+                    .is_some_and(|n| set.tile_for_midi(n).is_some())
+                {
+                    tile.midi_trigger = None;
+                }
+                self.selected_tile = Some(tile.id);
+                set.tiles.push(tile);
+                self.library.replace(set.clone());
+                self.save(set);
+                self.library.select(set_id);
+            }
+            Some(Deleted::Set(set)) => {
+                if let Err(e) = self.with_store(|s| s.restore(set.id)) {
+                    self.fail(format!("Impossible de rétablir « {} » : {e}", set.title));
+                }
+                self.library.add(set.clone());
+                self.save(set);
+            }
+            None => return,
+        }
+        self.selection_changed();
+    }
+
+    /// Makes the last deletion final and removes its files.
+    pub fn forget_deleted(&mut self) {
+        let (removed, title) = match self.deleted.take() {
+            Some(Deleted::Tile { tile, set_id }) => (
+                self.with_store(|s| s.remove_sound(&tile, set_id)),
+                tile.title,
+            ),
+            Some(Deleted::Set(set)) => (self.with_store(|s| s.delete(set.id)), set.title),
+            None => return,
+        };
+        if let Err(e) = removed {
+            self.fail(format!(
+                "Impossible de supprimer les sons de « {title} » : {e}"
+            ));
+        }
+    }
+
+    /// Leaves everything on disk as it should be found at the next launch.
+    pub fn close(&mut self) {
+        self.forget_deleted();
+        self.flush_saves();
     }
 
     pub fn set_rules(&mut self, id: Uuid, rules: SmartRules) {
@@ -417,6 +502,7 @@ impl Board {
         let Some(tile) = set.tile(id).cloned() else {
             return;
         };
+        self.forget_deleted();
         let commands = self.coordinator.stop(id, None);
         self.perform(commands);
         set.tiles.retain(|t| t.id != id);
@@ -424,14 +510,11 @@ impl Board {
         if self.selected_tile == Some(id) {
             self.selected_tile = None;
         }
-        let set_id = set.id;
+        self.deleted = Some(Deleted::Tile {
+            tile,
+            set_id: set.id,
+        });
         self.save(set);
-        if let Some(Err(e)) = self.store.as_ref().map(|s| s.remove_sound(&tile, set_id)) {
-            self.fail(format!(
-                "Impossible de supprimer le son de « {} » : {e}",
-                tile.title
-            ));
-        }
     }
 
     /// Moves a tile of the shown set to the place of `onto` in the current display order.
@@ -1277,6 +1360,7 @@ impl Board {
             sounding: !self.coordinator.states().is_empty(),
             pre_listening: self.prefs.preview.enabled,
             error: self.error.clone(),
+            undo: self.deleted.as_ref().map(Deleted::message),
             available_update: self.available_update.clone(),
             can_delete_set: self.library.sets().len() > 1,
         }
@@ -1332,6 +1416,8 @@ pub struct Snapshot {
     /// Pre-listening output on: tiles offer « Pré-écouter ».
     pre_listening: bool,
     error: Option<String>,
+    /// What was just deleted and can be put back.
+    undo: Option<String>,
     available_update: Option<String>,
     can_delete_set: bool,
 }
@@ -1431,6 +1517,69 @@ mod tests {
         writes.write().unwrap();
         assert_eq!(Prefs::load(settings).0.master.volume_a, 0.9);
         assert!(board.take_due_writes().is_none());
+    }
+
+    /// Adds a sound to the shown set; returns its tile and file.
+    fn add_sound(board: &mut Board, dir: &Path, name: &str) -> (Tile, PathBuf) {
+        let source = dir.join(name);
+        std::fs::write(&source, b"RIFF fake").unwrap();
+        board.add_files(&[source]);
+        let set = board.sound_set();
+        let tile = set.tiles.last().unwrap().clone();
+        let path = board.store.as_ref().unwrap().sound_path(&tile, set.id);
+        (tile, path)
+    }
+
+    #[test]
+    fn a_deleted_tile_comes_back_with_its_sound() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut board = silent_board(dir.path());
+        let (first, first_file) = add_sound(&mut board, dir.path(), "un.wav");
+        let (second, second_file) = add_sound(&mut board, dir.path(), "deux.wav");
+        board.set_hotkey(first.id, Some("a"));
+        board.delete_tile(first.id);
+        assert!(first_file.exists());
+        assert!(board.snapshot().undo.unwrap().contains("un"));
+        // Its key and its place are taken before it comes back.
+        board.set_hotkey(second.id, Some("a"));
+        let (third, _) = add_sound(&mut board, dir.path(), "trois.wav");
+        assert_eq!(third.grid_position, first.grid_position);
+        board.undo_delete();
+        let set = board.sound_set();
+        let back = set.tile(first.id).unwrap();
+        assert_eq!(back.hotkey, None);
+        assert_eq!(set.tile_for_hotkey("a").unwrap().id, second.id);
+        assert_ne!(back.grid_position, third.grid_position);
+        assert!(first_file.exists() && board.snapshot().undo.is_none());
+
+        // Another deletion makes the previous one final.
+        board.delete_tile(first.id);
+        board.delete_tile(second.id);
+        assert!(!first_file.exists() && second_file.exists());
+        board.close();
+        assert!(!second_file.exists());
+        let sets = board.store.as_ref().unwrap().load_all().unwrap().sets;
+        assert_eq!(sets[0].tiles.len(), 1);
+    }
+
+    #[test]
+    fn a_deleted_set_comes_back_with_its_sounds() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut board = silent_board(dir.path());
+        board.add_set();
+        let (tile, file) = add_sound(&mut board, dir.path(), "un.wav");
+        board.flush_saves();
+        let id = board.sound_set().id;
+        board.delete_set(id);
+        assert!(board.library.set(id).is_none() && file.exists());
+        board.undo_delete();
+        assert_eq!(board.sound_set().id, id);
+        assert!(board.sound_set().tile(tile.id).is_some());
+        board.delete_set(id);
+        board.forget_deleted();
+        assert!(!file.exists());
+        board.undo_delete();
+        assert!(board.library.set(id).is_none());
     }
 
     #[test]
