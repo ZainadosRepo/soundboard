@@ -149,7 +149,7 @@ fn undo_delete(app: Cmd) {
 
 #[tauri::command]
 fn dismiss_undo(app: Cmd) {
-    app.with(Board::forget_deleted);
+    app.with(Board::dismiss_undo);
 }
 
 #[tauri::command]

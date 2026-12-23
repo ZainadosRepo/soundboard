@@ -2,7 +2,7 @@
 
 import { html, useState } from "./vendor/preact.js";
 import { leave, moveFocus } from "./arrows.js";
-import { Button } from "./controls.js";
+import { Button, useSelectionFocus } from "./controls.js";
 import { playLength, triggerModifier } from "./editing.js";
 import { Icon } from "./icons.js";
 import { classes, noteName } from "./labels.js";
@@ -204,23 +204,30 @@ export function Board({ board }) {
   const Item = list ? ListRow : GridTile;
   // One tile is reached with Tab, the others from it with the arrows.
   const focusable = set.tiles.some((t) => t.id === selected?.id) ? selected.id : set.tiles[0]?.id;
+  const { ref, moving } = useSelectionFocus(selected?.id);
   const unselect = (e) => {
     if (e.target === e.currentTarget || e.target.matches(".grid, .list")) call("select_tile", { id: null });
   };
   const onKeyDown = (e) => {
     const { id } = e.target.dataset;
     if (!id) return;
-    // Tiles of a smart set belong to other sets: they are deleted there.
-    const deleting = isDelete(e) && !set.smartRules;
-    const reached = deleting ? leave(e.target) : moveFocus(e, [...e.currentTarget.children]);
-    if (deleting) deleteTile(id);
-    if (reached && reached !== e.target) call("select_tile", { id: reached.dataset.id });
+    let reached;
+    if (isDelete(e)) {
+      // Tiles of a smart set belong to other sets: they are deleted there. A key held down
+      // deletes only one.
+      if (e.repeat || set.smartRules) return;
+      reached = leave(e.target);
+      deleteTile(id);
+    } else {
+      reached = moveFocus(e, [...e.currentTarget.children]);
+    }
+    if (reached && reached !== e.target) moving(call("select_tile", { id: reached.dataset.id }));
   };
   return html`
     <section id="board" class="board" onClick=${unselect}>
       ${set.tiles.length > 0
         ? html`
-            <div class=${list ? "list" : "grid"} key=${set.displayMode} role="listbox" aria-label="Tuiles de ${set.title}" onKeyDown=${onKeyDown}>
+            <div ref=${ref} class=${list ? "list" : "grid"} key=${set.displayMode} role="listbox" aria-label="Tuiles de ${set.title}" onKeyDown=${onKeyDown}>
               ${set.tiles.map((tile, i) => html`<${Item} key=${tile.id} number=${i + 1} tile=${tile} selected=${selected?.id === tile.id} focusable=${tile.id === focusable} />`)}
             </div>`
         : html`<${Empty} set=${set} />`}

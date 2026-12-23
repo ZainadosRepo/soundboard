@@ -73,6 +73,8 @@ pub struct Board {
     pub prefs: Prefs,
     selected_tile: Option<Uuid>,
     deleted: Option<Deleted>,
+    /// Closing the notice doesn't make the deletion final.
+    undo_offered: bool,
     /// Sound lengths by file id.
     durations: HashMap<Uuid, f64>,
     /// Sounds whose length was asked for: an unreadable one is not read again and again.
@@ -141,6 +143,7 @@ impl Board {
             prefs,
             selected_tile: None,
             deleted: None,
+            undo_offered: false,
             durations: HashMap::new(),
             durations_asked: HashSet::new(),
             pending_saves: HashMap::new(),
@@ -260,6 +263,7 @@ impl Board {
             self.fail(format!("Impossible de supprimer « {} » : {e}", set.title));
         }
         self.deleted = Some(Deleted::Set(set));
+        self.undo_offered = true;
     }
 
     /// Runs `action` while no set is being written; without a library there is nothing to do.
@@ -310,8 +314,12 @@ impl Board {
         self.selection_changed();
     }
 
+    pub fn dismiss_undo(&mut self) {
+        self.undo_offered = false;
+    }
+
     /// Makes the last deletion final and removes its files.
-    pub fn forget_deleted(&mut self) {
+    fn forget_deleted(&mut self) {
         let (removed, title) = match self.deleted.take() {
             Some(Deleted::Tile { tile, set_id }) => (
                 self.with_store(|s| s.remove_sound(&tile, set_id)),
@@ -514,6 +522,7 @@ impl Board {
             tile,
             set_id: set.id,
         });
+        self.undo_offered = true;
         self.save(set);
     }
 
@@ -1360,7 +1369,11 @@ impl Board {
             sounding: !self.coordinator.states().is_empty(),
             pre_listening: self.prefs.preview.enabled,
             error: self.error.clone(),
-            undo: self.deleted.as_ref().map(Deleted::message),
+            undo: self
+                .deleted
+                .as_ref()
+                .filter(|_| self.undo_offered)
+                .map(Deleted::message),
             available_update: self.available_update.clone(),
             can_delete_set: self.library.sets().len() > 1,
         }
@@ -1416,7 +1429,7 @@ pub struct Snapshot {
     /// Pre-listening output on: tiles offer « Pré-écouter ».
     pre_listening: bool,
     error: Option<String>,
-    /// What was just deleted and can be put back.
+    /// What was just deleted and can be put back, until the notice is closed.
     undo: Option<String>,
     available_update: Option<String>,
     can_delete_set: bool,
@@ -1572,6 +1585,8 @@ mod tests {
         let id = board.sound_set().id;
         board.delete_set(id);
         assert!(board.library.set(id).is_none() && file.exists());
+        board.dismiss_undo();
+        assert!(board.snapshot().undo.is_none() && file.exists());
         board.undo_delete();
         assert_eq!(board.sound_set().id, id);
         assert!(board.sound_set().tile(tile.id).is_some());

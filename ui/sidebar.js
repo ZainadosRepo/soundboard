@@ -2,7 +2,7 @@
 
 import { html, useEffect, useLayoutEffect, useRef } from "./vendor/preact.js";
 import { leave, moveFocus } from "./arrows.js";
-import { Button } from "./controls.js";
+import { Button, useSelectionFocus } from "./controls.js";
 import { Icon } from "./icons.js";
 import { classes } from "./labels.js";
 import { showMenu } from "./overlays.js";
@@ -82,16 +82,18 @@ function SetItem({ set, selected }) {
 }
 
 export function Sidebar({ board }) {
+  const { ref, moving } = useSelectionFocus(board.set.id);
   const onKeyDown = (e) => {
     const id = e.target.dataset?.set;
     if (!id) return;
     if (e.key === "F2") update({ renaming: id });
-    if (isDelete(e) && board.canDeleteSet) {
+    if (isDelete(e)) {
+      if (e.repeat || !board.canDeleteSet) return;
       leave(e.target);
       call("delete_set", { id });
     }
     const reached = moveFocus(e, [...e.currentTarget.children]);
-    if (reached && reached !== e.target) call("select_set", { id: reached.dataset.set });
+    if (reached && reached !== e.target) moving(call("select_set", { id: reached.dataset.set }));
   };
   return html`
     <aside class="sidebar">
@@ -100,7 +102,7 @@ export function Sidebar({ board }) {
         <${Button} id="add-set" icon="add" kind="icon-btn" title="Nouveau set (${MOD} + Maj + N)" aria-label="Nouveau set" onClick=${() => call("add_set")} />
         <${Button} id="app-menu" icon="more" kind="icon-btn" title="Menu" aria-label="Menu" aria-haspopup="menu" onClick=${(e) => appMenu(e.currentTarget)} />
       </header>
-      <ul id="sets" class="sets" role="listbox" aria-label="Sets" onKeyDown=${onKeyDown}>
+      <ul id="sets" ref=${ref} class="sets" role="listbox" aria-label="Sets" onKeyDown=${onKeyDown}>
         ${board.sets.map((set) => html`<${SetItem} key=${set.id} set=${set} selected=${set.id === board.set.id} />`)}
       </ul>
     </aside>`;

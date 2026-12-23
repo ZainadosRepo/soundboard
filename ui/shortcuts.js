@@ -17,7 +17,7 @@ function shortcutFor(e, mod) {
   const shortcuts = [
     [mod && e.key === "Enter", () => transport("playSelection")],
     [mod && !e.shiftKey && e.code === "KeyR", () => call("reset_list")],
-    [mod && !e.shiftKey && e.key.toLowerCase() === "z", () => ui.board.undo && call("undo_delete")],
+    [mod && !e.shiftKey && e.key.toLowerCase() === "z", () => call("undo_delete")],
     [mod && e.shiftKey && e.code === "KeyD", () => master("toggleAB")],
     [mod && e.key === "ArrowUp", () => master("up")],
     [mod && e.key === "ArrowDown", () => master("down")],

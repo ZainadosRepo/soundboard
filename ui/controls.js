@@ -47,5 +47,24 @@ export function Slider({ value, onInput, onChange, ...rest }) {
       onPointerDown=${move} onPointerUp=${stop} onPointerCancel=${stop} onKeyDown=${move} onKeyUp=${stop} onBlur=${stop} />`;
 }
 
+// Keys act on the item of a list that has the focus. When something else moves the selection
+// (the next sound of a list, a shortcut, a controller), the focus goes along.
+export function useSelectionFocus(selected) {
+  const ref = useRef(null);
+  const moves = useRef(0);
+  useLayoutEffect(() => {
+    const { activeElement } = document;
+    // Answers to quick arrow keys come late: following them would take the focus back.
+    if (moves.current || !activeElement.matches("[role=option]") || !ref.current?.contains(activeElement)) return;
+    ref.current.querySelector("[aria-selected=true]")?.focus();
+  }, [selected]);
+  const moving = async (answer) => {
+    moves.current++;
+    await answer;
+    moves.current--;
+  };
+  return { ref, moving };
+}
+
 // Keys typed in a field are not shortcuts.
 export const keepKeys = (e) => e.stopPropagation();
