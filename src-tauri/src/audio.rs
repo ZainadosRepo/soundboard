@@ -11,13 +11,20 @@ use std::collections::{HashMap, VecDeque};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
 use std::sync::mpsc::{self, Receiver, Sender};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Condvar, Mutex};
 use std::thread;
 use std::time::Duration;
 
+/// A decoded region: interleaved stereo at the output rate.
+type Buffer = Arc<Vec<f32>>;
+
 pub enum EngineEvent {
-    /// The voice ended on its own: end of the sound, faded to silence, or output lost.
-    Finished(Uuid),
+    /// The voice ended on its own: end of the sound, faded to silence, or output lost. Comes with
+    /// what it was playing: freeing a long sound takes too long for the output callback.
+    Finished(
+        Uuid,
+        #[expect(dead_code, reason = "only carried to be freed by the receiver")] Buffer,
+    ),
     /// Continuous mode: the voice reached the point where the next tile should start, `lead`
     /// seconds before its end (0 = at the end). Sent at most once per voice.
     Advance(Uuid, f64),
@@ -40,6 +47,25 @@ pub struct StartRequest {
     pub cached: bool,
 }
 
+/// A tile's sound to decode ahead of its first start.
+#[derive(Clone, PartialEq)]
+pub struct Preload {
+    pub path: PathBuf,
+    pub file_id: Uuid,
+    pub trim_start: f64,
+    pub trim_end: f64,
+    /// Length of the whole file, in seconds.
+    pub duration: f64,
+}
+
+impl Preload {
+    /// Size of the decoded region.
+    fn bytes(&self, rate: u32) -> usize {
+        let seconds = (self.duration - self.trim_start - self.trim_end).max(0.0);
+        (seconds * f64::from(rate)) as usize * 2 * size_of::<f32>()
+    }
+}
+
 #[derive(Clone, PartialEq, Eq, Hash)]
 struct BufferKey {
     file_id: Uuid,
@@ -48,11 +74,22 @@ struct BufferKey {
     rate: u32,
 }
 
+impl BufferKey {
+    fn new(file_id: Uuid, trim_start: f64, trim_end: f64, rate: u32) -> BufferKey {
+        BufferKey {
+            file_id,
+            trim_start: trim_start.to_bits(),
+            trim_end: trim_end.to_bits(),
+            rate,
+        }
+    }
+}
+
 /// Decoded regions kept for instant restarts, least recently used dropped first beyond the
 /// budget. Voices keep their own reference, so dropping one never cuts a sound.
 #[derive(Default)]
 struct BufferCache {
-    entries: HashMap<BufferKey, Arc<Vec<f32>>>,
+    entries: HashMap<BufferKey, Buffer>,
     recency: VecDeque<BufferKey>,
     bytes: usize,
 }
@@ -60,16 +97,18 @@ struct BufferCache {
 impl BufferCache {
     const BUDGET: usize = 256 * 1024 * 1024;
 
-    fn get(&mut self, key: &BufferKey) -> Option<Arc<Vec<f32>>> {
+    fn get(&mut self, key: &BufferKey) -> Option<Buffer> {
         let buffer = self.entries.get(key)?.clone();
         self.recency.retain(|k| k != key);
         self.recency.push_back(key.clone());
         Some(buffer)
     }
 
-    fn insert(&mut self, key: BufferKey, buffer: Arc<Vec<f32>>) {
+    /// Returns what no longer fits, to be freed once the cache is unlocked.
+    fn insert(&mut self, key: BufferKey, buffer: Buffer) -> Vec<Buffer> {
+        let mut evicted = vec![];
         if self.entries.contains_key(&key) {
-            return;
+            return evicted;
         }
         self.bytes += buffer.len() * 4;
         self.entries.insert(key.clone(), buffer);
@@ -78,14 +117,15 @@ impl BufferCache {
             let oldest = self.recency.pop_front().expect("not empty");
             if let Some(dropped) = self.entries.remove(&oldest) {
                 self.bytes -= dropped.len() * 4;
+                evicted.push(dropped);
             }
         }
+        evicted
     }
 }
 
 struct Voice {
-    /// Interleaved stereo at the output rate.
-    buffer: Arc<Vec<f32>>,
+    buffer: Buffer,
     frame: usize,
     loops: bool,
     settings: PlayerSettings,
@@ -200,8 +240,9 @@ impl Mixer {
             }
         }
         for id in ended {
-            self.voices.remove(&id);
-            let _ = self.events.send(EngineEvent::Finished(id));
+            if let Some(voice) = self.voices.remove(&id) {
+                let _ = self.events.send(EngineEvent::Finished(id, voice.buffer));
+            }
         }
     }
 
@@ -248,9 +289,99 @@ fn device_name(device: &cpal::Device) -> Option<String> {
 /// when the device went away.
 type Reopen = Sender<bool>;
 
+/// The sounds to have ready, for the thread that decodes them.
+#[derive(Default)]
+struct Preloads {
+    wanted: Mutex<Wanted>,
+    changed: Condvar,
+}
+
+#[derive(Default)]
+struct Wanted {
+    sounds: Arc<Vec<Preload>>,
+    /// Changes with `sounds` and with the output rate.
+    generation: u64,
+}
+
+impl Preloads {
+    /// Lets quick changes settle: sets being browsed, a cut being dragged.
+    const DELAY: Duration = Duration::from_millis(300);
+
+    fn set(&self, sounds: Vec<Preload>) {
+        let mut wanted = self.wanted.lock().expect("preloads");
+        if *wanted.sounds != sounds {
+            wanted.sounds = Arc::new(sounds);
+            wanted.generation += 1;
+            self.changed.notify_one();
+        }
+    }
+
+    fn again(&self) {
+        self.wanted.lock().expect("preloads").generation += 1;
+        self.changed.notify_one();
+    }
+
+    /// Waits for sounds other than those of generation `done`.
+    fn next(&self, done: u64) -> (Arc<Vec<Preload>>, u64) {
+        let mut wanted = self.wanted.lock().expect("preloads");
+        loop {
+            let generation = wanted.generation;
+            if generation == done {
+                wanted = self.changed.wait(wanted).expect("preloads");
+                continue;
+            }
+            let unchanged = |w: &mut Wanted| w.generation == generation;
+            let settled = self
+                .changed
+                .wait_timeout_while(wanted, Self::DELAY, unchanged);
+            wanted = settled.expect("preloads").0;
+            if wanted.generation == generation {
+                return (wanted.sounds.clone(), generation);
+            }
+        }
+    }
+
+    fn run(&self, cache: &Mutex<BufferCache>, rate: &AtomicU32) {
+        let mut done = 0;
+        loop {
+            let (sounds, generation) = self.next(done);
+            done = generation;
+            // Within the budget of the cache, or the last sounds would push the first ones out.
+            let mut left = BufferCache::BUDGET;
+            for sound in sounds.iter() {
+                if self.wanted.lock().expect("preloads").generation != generation {
+                    break;
+                }
+                let rate = rate.load(Ordering::Relaxed);
+                if sound.bytes(rate) > left {
+                    continue;
+                }
+                let key = BufferKey::new(sound.file_id, sound.trim_start, sound.trim_end, rate);
+                let ready = cache.lock().expect("cache").get(&key);
+                let buffer = match ready {
+                    Some(buffer) => buffer,
+                    None => {
+                        let (start, end) = (sound.trim_start, sound.trim_end);
+                        // An unreadable sound is reported when it is played.
+                        let Ok(region) = decode::region(&sound.path, start, end, rate, "") else {
+                            continue;
+                        };
+                        let buffer = Arc::new(region);
+                        let evicted = cache.lock().expect("cache").insert(key, buffer.clone());
+                        drop(evicted);
+                        buffer
+                    }
+                };
+                left = left.saturating_sub(buffer.len() * size_of::<f32>());
+            }
+        }
+    }
+}
+
 pub struct Engine {
     mixer: Arc<Mutex<Mixer>>,
     cache: Arc<Mutex<BufferCache>>,
+    preloads: Arc<Preloads>,
     /// Starts waiting for their sound to be decoded; a stop before then cancels them.
     pending: Arc<Mutex<HashMap<Uuid, u64>>>,
     tokens: AtomicU64,
@@ -279,6 +410,7 @@ impl Engine {
         let engine = Engine {
             mixer: mixer.clone(),
             cache: Arc::default(),
+            preloads: Arc::default(),
             pending: Arc::default(),
             tokens: AtomicU64::new(0),
             rate: rate.clone(),
@@ -289,7 +421,8 @@ impl Engine {
         let thread = OutputThread {
             mixer,
             cache: engine.cache.clone(),
-            rate,
+            preloads: engine.preloads.clone(),
+            rate: rate.clone(),
             output: engine.output.clone(),
             reopen: engine.reopen.clone(),
             status: engine.status.clone(),
@@ -299,7 +432,18 @@ impl Engine {
             .name("audio-output".into())
             .spawn(move || thread.run())
             .expect("audio thread starts");
+        let (preloads, cache) = (engine.preloads.clone(), engine.cache.clone());
+        thread::Builder::new()
+            .name("audio-preload".into())
+            .spawn(move || preloads.run(&cache, &rate))
+            .expect("preload thread starts");
         (engine, receiver)
+    }
+
+    /// Decodes these sounds in the background, first ones first, so they start at once. Replaces
+    /// the previous request.
+    pub fn preload(&self, sounds: Vec<Preload>) {
+        self.preloads.set(sounds);
     }
 
     /// Moves playback to `output`. What was sounding stops: its decoded rate may not match.
@@ -321,16 +465,14 @@ impl Engine {
     }
 
     pub fn start_voice(&self, id: Uuid, request: StartRequest) {
-        self.mixer.lock().expect("mixer").voices.remove(&id);
+        let replaced = self.mixer.lock().expect("mixer").voices.remove(&id);
+        drop(replaced);
         let rate = self.rate.load(Ordering::Relaxed);
-        let key = BufferKey {
-            file_id: request.file_id,
-            trim_start: request.settings.trim_start.to_bits(),
-            trim_end: request.settings.trim_end.to_bits(),
-            rate,
-        };
+        let (start, end) = (request.settings.trim_start, request.settings.trim_end);
+        let key = BufferKey::new(request.file_id, start, end, rate);
         if request.cached {
-            if let Some(buffer) = self.cache.lock().expect("cache").get(&key) {
+            let ready = self.cache.lock().expect("cache").get(&key);
+            if let Some(buffer) = ready {
                 self.pending.lock().expect("pending").remove(&id);
                 self.insert(id, &request, buffer);
                 return;
@@ -341,13 +483,7 @@ impl Engine {
         let (mixer, cache, pending) =
             (self.mixer.clone(), self.cache.clone(), self.pending.clone());
         thread::spawn(move || {
-            let decoded = decode::region(
-                &request.path,
-                request.settings.trim_start,
-                request.settings.trim_end,
-                rate,
-                &request.title,
-            );
+            let decoded = decode::region(&request.path, start, end, rate, &request.title);
             let mut waiting = pending.lock().expect("pending");
             if waiting.get(&id) != Some(&token) {
                 return;
@@ -357,7 +493,8 @@ impl Engine {
                 Ok(samples) => {
                     let buffer = Arc::new(samples);
                     if request.cached {
-                        cache.lock().expect("cache").insert(key, buffer.clone());
+                        let evicted = cache.lock().expect("cache").insert(key, buffer.clone());
+                        drop(evicted);
                     }
                     insert(&mixer, id, &request, buffer);
                 }
@@ -372,7 +509,7 @@ impl Engine {
         });
     }
 
-    fn insert(&self, id: Uuid, request: &StartRequest, buffer: Arc<Vec<f32>>) {
+    fn insert(&self, id: Uuid, request: &StartRequest, buffer: Buffer) {
         insert(&self.mixer, id, request, buffer);
     }
 
@@ -382,7 +519,9 @@ impl Engine {
         let mut mixer = self.mixer.lock().expect("mixer");
         match fade.filter(|f| *f > 0.0) {
             None => {
-                mixer.voices.remove(&id);
+                let stopped = mixer.voices.remove(&id);
+                drop(mixer);
+                drop(stopped);
             }
             Some(fade) => {
                 if let Some(voice) = mixer.voices.get_mut(&id) {
@@ -440,7 +579,7 @@ impl Engine {
     }
 }
 
-fn insert(mixer: &Mutex<Mixer>, id: Uuid, request: &StartRequest, buffer: Arc<Vec<f32>>) {
+fn insert(mixer: &Mutex<Mixer>, id: Uuid, request: &StartRequest, buffer: Buffer) {
     let mut mixer = mixer.lock().expect("mixer");
     let rate = mixer.rate;
     let mut fade = LinearRamp::new(1.0);
@@ -467,12 +606,16 @@ fn insert(mixer: &Mutex<Mixer>, id: Uuid, request: &StartRequest, buffer: Arc<Ve
         last_gain: 0.0,
     };
     voice.last_gain = voice.gain(rate);
-    mixer.voices.insert(id, voice);
+    let replaced = mixer.voices.insert(id, voice);
+    // Freed without holding back the output callback.
+    drop(mixer);
+    drop(replaced);
 }
 
 struct OutputThread {
     mixer: Arc<Mutex<Mixer>>,
     cache: Arc<Mutex<BufferCache>>,
+    preloads: Arc<Preloads>,
     rate: Arc<AtomicU32>,
     output: Arc<Mutex<Output>>,
     reopen: Arc<Mutex<Option<Reopen>>>,
@@ -497,13 +640,14 @@ impl OutputThread {
                     if self.rate.swap(device_rate, Ordering::Relaxed) != device_rate {
                         // Cached regions were resampled for the old rate.
                         *self.cache.lock().expect("cache") = BufferCache::default();
+                        self.preloads.again();
                     }
                     let on_purpose = signal.recv().unwrap_or(false);
                     drop(stream);
                     // The device is gone with what it was playing: report those sounds as ended.
                     let mut mixer = self.mixer.lock().expect("mixer");
-                    for id in mixer.voices.drain().map(|(id, _)| id).collect::<Vec<_>>() {
-                        let _ = mixer.events.send(EngineEvent::Finished(id));
+                    for (id, voice) in mixer.voices.drain().collect::<Vec<_>>() {
+                        let _ = mixer.events.send(EngineEvent::Finished(id, voice.buffer));
                     }
                     on_purpose
                 }
@@ -644,7 +788,7 @@ mod tests {
     }
 
     /// One second of constant 0.5 at 100 Hz, stereo.
-    fn second() -> Arc<Vec<f32>> {
+    fn second() -> Buffer {
         Arc::new(vec![0.5; 200])
     }
 
@@ -666,7 +810,7 @@ mod tests {
         mixer.render(&mut out, 2);
         mixer.render(&mut out, 2);
         assert!(mixer.voices.is_empty());
-        assert!(matches!(events.try_recv(), Ok(EngineEvent::Finished(f)) if f == id));
+        assert!(matches!(events.try_recv(), Ok(EngineEvent::Finished(f, _)) if f == id));
     }
 
     #[test]
@@ -689,7 +833,7 @@ mod tests {
         assert!(matches!(events.try_recv(), Ok(EngineEvent::Advance(_, lead)) if lead == 0.3));
         mixer.render(&mut out, 2);
         mixer.render(&mut out, 2);
-        assert!(matches!(events.try_recv(), Ok(EngineEvent::Finished(_))));
+        assert!(matches!(events.try_recv(), Ok(EngineEvent::Finished(..))));
         assert!(events.try_recv().is_err(), "advance is reported once");
     }
 
@@ -711,7 +855,7 @@ mod tests {
         for _ in 0..5 {
             mixer.render(&mut out, 2);
         }
-        assert!(matches!(events.try_recv(), Ok(EngineEvent::Finished(_))));
+        assert!(matches!(events.try_recv(), Ok(EngineEvent::Finished(..))));
     }
 
     #[test]
@@ -728,6 +872,55 @@ mod tests {
         let mut out = vec![0.0; 10];
         mixer.render(&mut out, 1);
         assert_eq!(out[0], 0.5);
+    }
+
+    #[test]
+    fn preloaded_sounds_start_at_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let sound = |name: &str, duration: f64| {
+            let path = dir.path().join(name);
+            decode::tests::write_wav(&path, 1.0, 44_100, 2);
+            Preload {
+                path,
+                file_id: Uuid::new_v4(),
+                trim_start: 0.25,
+                trim_end: 0.25,
+                duration,
+            }
+        };
+        let (browsed, endless, shown) = (
+            sound("browsed.wav", 1.0),
+            sound("endless.wav", 7_000.0),
+            sound("shown.wav", 1.0),
+        );
+        let (engine, _events) = Engine::start(Output::Off, false);
+        engine.preload(vec![browsed.clone()]);
+        engine.preload(vec![endless.clone(), shown.clone()]);
+        let start = |sound: &Preload| {
+            let settings = PlayerSettings {
+                trim_start: sound.trim_start,
+                trim_end: sound.trim_end,
+                ..Default::default()
+            };
+            let id = Uuid::new_v4();
+            let request = StartRequest {
+                path: PathBuf::from("already decoded"),
+                file_id: sound.file_id,
+                cached: true,
+                ..request(settings, None)
+            };
+            engine.start_voice(id, request);
+            engine.playback(id).map(|(_, length)| length)
+        };
+        for _ in 0..100 {
+            if engine.cache.lock().unwrap().entries.len() == 1 {
+                break;
+            }
+            thread::sleep(Duration::from_millis(50));
+        }
+        assert_eq!(start(&shown), Some(0.5), "its cut is ready");
+        assert_eq!(start(&browsed), None, "replaced before it was needed");
+        assert_eq!(start(&endless), None, "larger than the cache");
     }
 
     fn settled_status(engine: &Engine, until: impl Fn(&str) -> bool) -> String {

@@ -82,7 +82,7 @@ impl App {
             // Unreadable files are reported where they are used (playback, editor).
             .filter_map(|(id, path)| decode::duration(path).ok().map(|d| (*id, d)))
             .collect();
-        self.with(|b| found.into_iter().for_each(|(id, d)| b.set_duration(id, d)));
+        self.with(|b| b.set_durations(found));
     }
 
     fn apply_osc(self: &Arc<Self>) {
@@ -350,14 +350,14 @@ fn playhead(app: Cmd, id: Uuid) -> Option<f64> {
 /// Peaks read from the set's cache, or computed from the sound and cached for next time.
 #[tauri::command]
 async fn waveform(app: Cmd<'_>, id: Uuid, editor: bool) -> Result<Vec<Peak>, String> {
-    let (store, tile, set_id, path) = app
+    let (store, tile, set_id, path, duration) = app
         .board
         .lock()
         .expect("board")
         .waveform_source(id)
         .ok_or("Cette tuile n’existe plus.")?;
     tauri::async_runtime::spawn_blocking(move || {
-        compute_waveform(&store, &tile, set_id, &path, editor)
+        compute_waveform(&store, &tile, set_id, &path, duration, editor)
     })
     .await
     .map_err(|e| e.to_string())?
@@ -368,10 +368,11 @@ fn compute_waveform(
     tile: &Tile,
     set_id: Uuid,
     path: &std::path::Path,
+    duration: Option<f64>,
     editor: bool,
 ) -> Result<Vec<Peak>, String> {
     let bins = if editor {
-        waveform::editor_bin_count(decode::duration(path)?)
+        waveform::editor_bin_count(duration.map_or_else(|| decode::duration(path), Ok)?)
     } else {
         waveform::BIN_COUNT
     };
@@ -579,10 +580,10 @@ pub fn run() {
                 .name("audio-events".into())
                 .spawn(move || {
                     for event in events {
-                        events_app.with(|b| match event {
-                            EngineEvent::Finished(id) => b.voice_finished(id),
-                            EngineEvent::Advance(id, lead) => b.advance(id, lead),
-                            EngineEvent::StartFailed(id, e) => b.start_failed(id, e),
+                        events_app.with(|b| match &event {
+                            EngineEvent::Finished(id, _) => b.voice_finished(*id),
+                            EngineEvent::Advance(id, lead) => b.advance(*id, *lead),
+                            EngineEvent::StartFailed(id, e) => b.start_failed(*id, e),
                         });
                     }
                 })?;
@@ -591,9 +592,9 @@ pub fn run() {
                 .name("preview-events".into())
                 .spawn(move || {
                     for event in cue_events {
-                        cue_app.with(|b| match event {
-                            EngineEvent::Finished(id) => b.voice_finished(id),
-                            EngineEvent::StartFailed(id, e) => b.start_failed(id, e),
+                        cue_app.with(|b| match &event {
+                            EngineEvent::Finished(id, _) => b.voice_finished(*id),
+                            EngineEvent::StartFailed(id, e) => b.start_failed(*id, e),
                             EngineEvent::Advance(..) => {}
                         });
                     }

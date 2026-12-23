@@ -2,7 +2,7 @@
 //! can take. Effects on the outside world (OSC and MIDI output, the window) are queued for the
 //! caller, which runs them once the board is unlocked.
 
-use crate::audio::{Engine, StartRequest};
+use crate::audio::{Engine, Preload, StartRequest};
 use crate::decode;
 use crate::prefs::{Prefs, PreviewPrefs};
 use serde::Serialize;
@@ -375,6 +375,7 @@ impl Board {
         self.library.replace(set.clone());
         self.engine.update(edited.id, &edited.player);
         self.save(set);
+        self.preload();
     }
 
     fn edit_tile(&mut self, id: Uuid, change: impl FnOnce(&mut Tile)) {
@@ -528,7 +529,7 @@ impl Board {
         self.send_playing_feedback(&[id]);
     }
 
-    pub fn start_failed(&mut self, id: Uuid, error: String) {
+    pub fn start_failed(&mut self, id: Uuid, error: &str) {
         if id == self.preview_voice {
             self.preview = None;
         } else {
@@ -1083,8 +1084,27 @@ impl Board {
         Some(d)
     }
 
-    pub fn set_duration(&mut self, file_id: Uuid, seconds: f64) {
-        self.durations.insert(file_id, seconds);
+    pub fn set_durations(&mut self, found: Vec<(Uuid, f64)>) {
+        self.durations.extend(found);
+        self.preload();
+    }
+
+    /// Has the shown set's sounds decoded ahead, so their first start is immediate too.
+    fn preload(&self) {
+        let Some(store) = &self.store else {
+            return;
+        };
+        let shown = self.shown_set();
+        let sounds = shown.display_order().into_iter().filter_map(|t| {
+            Some(Preload {
+                path: store.sound_path(t, self.library.set_containing(t.id)?.id),
+                file_id: t.file_id,
+                trim_start: t.player.trim_start,
+                trim_end: t.player.trim_end,
+                duration: *self.durations.get(&t.file_id)?,
+            })
+        });
+        self.engine.preload(sounds.collect());
     }
 
     /// Asks the caller to read the lengths of the shown set's sounds (and the selected tile's).
@@ -1107,16 +1127,21 @@ impl Board {
         if !missing.is_empty() {
             self.effects.push(Effect::ReadDurations(missing));
         }
+        self.preload();
     }
 
-    /// What a waveform needs, read without holding the board: the store, the tile, its set
-    /// and its sound file.
-    pub fn waveform_source(&self, id: Uuid) -> Option<(SetStore, Tile, Uuid, PathBuf)> {
+    /// What a waveform needs, read without holding the board: the store, the tile, its set, its
+    /// sound file and the length of that file if known.
+    pub fn waveform_source(
+        &self,
+        id: Uuid,
+    ) -> Option<(SetStore, Tile, Uuid, PathBuf, Option<f64>)> {
         let store = self.store.clone()?;
         let set = self.library.set_containing(id)?;
         let tile = set.tile(id)?.clone();
         let path = store.sound_path(&tile, set.id);
-        Some((store, tile, set.id, path))
+        let duration = self.durations.get(&tile.file_id).copied();
+        Some((store, tile, set.id, path, duration))
     }
 
     // ---------- persistence
@@ -1387,7 +1412,7 @@ mod tests {
         board.press(ids[0], TriggerModifier::None, 1.0);
         assert_eq!(board.coordinator.state(ids[0]), Some(VoiceState::Playing));
         match next_event(&events) {
-            EngineEvent::Finished(id) => board.voice_finished(id),
+            EngineEvent::Finished(id, _) => board.voice_finished(id),
             _ => panic!("the sound should just end"),
         }
         assert_eq!(board.coordinator.state(ids[0]), None);
@@ -1406,7 +1431,7 @@ mod tests {
         assert_eq!(board.selected_tile, Some(ids[1]));
         let mut finished = vec![];
         while finished.len() < 2 {
-            if let EngineEvent::Finished(id) = next_event(&events) {
+            if let EngineEvent::Finished(id, _) = next_event(&events) {
                 board.voice_finished(id);
                 finished.push(id);
             }
@@ -1430,7 +1455,7 @@ mod tests {
         let id = board.sound_set().tiles[0].id;
         board.press(id, TriggerModifier::None, 1.0);
         match next_event(&events) {
-            EngineEvent::StartFailed(id, e) => board.start_failed(id, e),
+            EngineEvent::StartFailed(id, e) => board.start_failed(id, &e),
             _ => panic!("the start should fail"),
         }
         assert_eq!(board.coordinator.state(id), None);
